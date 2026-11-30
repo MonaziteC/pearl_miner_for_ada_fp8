@@ -1199,7 +1199,7 @@ static int gpu_loop26(int dev){
             j.b=current_b;std::fputc(0xa7,stdout);continue;
         }
         if(line.rfind("B ",0)==0){
-            unsigned count=std::stoul(line.substr(2));if(!count||count>4)throw std::runtime_error("bad batch count");
+            unsigned count=std::stoul(line.substr(2));if(!count||count>8)throw std::runtime_error("bad batch count");
             std::vector<std::pair<unsigned,std::string>> batch;
             for(unsigned i=0;i<count;++i){
                 if(!std::fgets(cmd,sizeof(cmd),stdin))throw std::runtime_error("truncated scan batch");
@@ -1207,12 +1207,15 @@ static int gpu_loop26(int dev){
                 auto sep=arg.find(' ');if(sep==std::string::npos)throw std::runtime_error("batch frame");
                 batch.emplace_back(std::stoul(arg.substr(0,sep)),arg.substr(sep+1));
             }
-            std::printf("[GPU_BATCH27] device=%d independent_jobs=%u\n",dev,count);
-            for(auto& item:batch){
-                auto& dir=item.second;int rc=production_scan21(dir,false,dir,dev,mode,&jobs.at(item.first));if(rc)return rc;
-                std::ifstream in(dir+"/worker-stats.txt");if(!(in>>mode))throw std::runtime_error("worker stats missing");
-                jobs.erase(item.first);
+            std::printf("[GPU_BATCH28] device=%d independent_jobs=%u\n",dev,count);
+            if(mode=="AUTO"){
+                if(batch.size()!=1)throw std::runtime_error("calibration batch size");
+                auto& item=batch[0];int rc=production_scan21(item.second,false,item.second,dev,mode,&jobs.at(item.first));if(rc)return rc;
+                std::ifstream in(item.second+"/worker-stats.txt");if(!(in>>mode))throw std::runtime_error("worker stats missing");
+            }else{
+                int rc=queue_batch28(batch,jobs,dev,mode);if(rc)return rc;
             }
+            for(auto& item:batch)jobs.erase(item.first);
             std::printf("[GPU_DONE25] %s\n",mode.c_str());continue;
         }
         unsigned m=0,seq=0,cal=0;

@@ -319,7 +319,9 @@ mod local23 {
     use serde_json::{Value,json};
     use sha2::{Sha256,Digest};
     const SHARE_BITS:u32=0x1c3fffff;
-    const ROUNDS:usize=24;
+    const ROUNDS:usize=48;
+    const BATCH28:usize=8;
+    const VERIFY_THREADS28:usize=3;
     #[derive(Clone)] struct Node { ctl:PathBuf,user:String,pass:String }
     impl Node {
         fn open(path:&Path)->Result<Self>{
@@ -419,7 +421,7 @@ mod local23 {
             let mut ack=[0];self.output.read_exact(&mut ack)?;ensure!(ack[0]==0xa7,"bind job ack");Ok(())
         }
         fn scan_batch(&mut self,jobs:&[(usize,PathBuf)])->Result<()>{
-            ensure!(!jobs.is_empty()&&jobs.len()<=4,"bad scan batch size");
+            ensure!(!jobs.is_empty()&&jobs.len()<=BATCH28,"bad scan batch size");
             writeln!(self.input,"B {}",jobs.len())?;
             for (seq,path) in jobs{
                 let path=path.to_str().context("non-UTF8 path")?;
@@ -435,14 +437,14 @@ mod local23 {
     struct Ack25{seq:usize,a:usize,r:usize,s:usize,verify_s:f64}
     fn server(mut sock:TcpStream,node:Node,root:PathBuf,id:i32,gpu:std::sync::Arc<std::sync::Mutex<Child25>>)->Result<()>{
         use std::sync::mpsc::sync_channel;
-        let (ready_tx,ready_rx)=sync_channel::<Result<Prepared25>>(4);
-        let (verify_tx,verify_rx)=sync_channel::<Prepared25>(8);
+        let (ready_tx,ready_rx)=sync_channel::<Result<Prepared25>>(BATCH28);
+        let (verify_tx,verify_rx)=sync_channel::<Prepared25>(16);
         // All acknowledgments are retained until the client drains them; no
         // verification result is lost, and the bounded pending queue backpressures.
         let (ack_tx,ack_rx)=std::sync::mpsc::channel::<Result<Ack25>>();
         let mut r=BufReader::new(sock.try_clone()?);
         std::thread::scope(|scope|->Result<()>{
-            let pn=node.clone();let vn=node.clone();
+            let pn=node.clone();
             let producer=scope.spawn(move||{
                 let mut state=production::Prep25::default();
                 let mut template_cache:Option<(Instant,(IncompleteBlockHeader,BlockHeader,String,u64))>=None;
@@ -465,8 +467,13 @@ mod local23 {
                     let failed=j.is_err();if ready_tx.send(j).is_err()||failed{break;}
                 }
             });
-            let verifier=scope.spawn(move||{
-                for j in verify_rx{
+            let rx=std::sync::Arc::new(std::sync::Mutex::new(verify_rx));
+            let mut verifiers=Vec::new();
+            for vworker in 0..VERIFY_THREADS28{
+                let rx=rx.clone();let ack_tx=ack_tx.clone();let vn=node.clone();
+                verifiers.push(scope.spawn(move||{
+                    loop{
+                        let j=match rx.lock(){Ok(r)=>match r.recv(){Ok(j)=>j,Err(_)=>break},Err(_)=>break};
                     let answer=(||->Result<Ack25>{
                         let start=Instant::now();
                         let (a,b)=production::verify25(&j.trees,&j.path,id,SHARE_BITS)?;
@@ -475,18 +482,20 @@ mod local23 {
                         let (a,r,s)=if stale{(0,b,a)}else{(a,b,0)};
                         let verify_s=start.elapsed().as_secs_f64();
                         for name in ["a.bin","b.bin","gpu-strips.bin"]{let f=j.path.join(name);if f.exists(){fs::remove_file(f)?;}}
-                        println!("[POOL_SHARE25] worker={id} seq={} accepted={a} rejected={r} stale={s} verify_s={verify_s:.6}",j.seq);
+                        println!("[POOL_SHARE28] worker={id} verify_lane={vworker} seq={} accepted={a} rejected={r} stale={s} verify_s={verify_s:.6}",j.seq);
                         Ok(Ack25{seq:j.seq,a,r,s,verify_s})
                     })();
-                    let failed=answer.is_err();if ack_tx.send(answer).is_err()||failed{break;}
-                }
-            });
+                        if ack_tx.send(answer).is_err(){break;}
+                    }
+                }));
+            }
+            drop(rx);drop(ack_tx);
             // Dropping the receiver/sender on any error unblocks the scoped
             // producer and verifier before the thread scope joins.
             let result=(||->Result<()>{
                 let mut seq=0;
                 while seq<=ROUNDS{
-                    let count=if seq==0{1}else{4.min(ROUNDS+1-seq)};
+                    let count=if seq==0{1}else{BATCH28.min(ROUNDS+1-seq)};
                     let req=recv(&mut r)?;ensure!(req["op"]=="getbatch"&&req["seq"].as_u64()==Some(seq as u64),"unexpected getbatch");
                     let mut jobs=Vec::new();let mut msg=Vec::new();
                     for jseq in seq..seq+count{
@@ -499,16 +508,22 @@ mod local23 {
                     send(&mut sock,&json!({"op":"queued","seq":seq}))?;
                     seq+=count;
                 }
+                let mut ordered=std::collections::BTreeMap::new();
                 for seq in 0..=ROUNDS{
                     let req=recv(&mut r)?;ensure!(req["op"]=="ack"&&req["seq"].as_u64()==Some(seq as u64),"bad ack request");
-                    let a=ack_rx.recv().context("verifier result missing")??;ensure!(a.seq==seq,"ack sequence mismatch");
+                    while !ordered.contains_key(&seq){
+                        let a=ack_rx.recv().context("verifier result missing")??;
+                        ensure!(a.seq>=seq&&a.seq<=ROUNDS&&!ordered.contains_key(&a.seq),"duplicate/invalid verifier ack");
+                        ordered.insert(a.seq,a);
+                    }
+                    let a=ordered.remove(&seq).context("ordered ack missing")?;
                     send(&mut sock,&json!({"op":"ack","accepted":a.a,"rejected":a.r,"stale":a.s,"verify_s":a.verify_s}))?;
                 }
                 Ok(())
             })();
             drop(ready_rx);drop(verify_tx);drop(ack_rx);
             producer.join().map_err(|_|anyhow::anyhow!("producer panic"))?;
-            verifier.join().map_err(|_|anyhow::anyhow!("verifier panic"))?;
+            for verifier in verifiers{verifier.join().map_err(|_|anyhow::anyhow!("verifier panic"))?;}
             result
         })
     }
@@ -526,7 +541,7 @@ mod local23 {
             let now=Instant::now();send(&mut s,&json!({"op":"getbatch","seq":seq}))?;
             let j=recv(&mut r)?;ensure!(j["op"]=="batch","bad batch response");
             let arr=j["jobs"].as_array().context("batch jobs")?;
-            let count=if seq==0{1}else{4.min(ROUNDS+1-seq)};
+            let count=if seq==0{1}else{BATCH28.min(ROUNDS+1-seq)};
             ensure!(arr.len()==count,"wrong batch size");
             let wait=now.elapsed().as_secs_f64();let mut jobs=Vec::new();
             for (i,item) in arr.iter().enumerate(){ensure!(item["seq"].as_u64()==Some((seq+i)as u64),"bad batch sequence");jobs.push((seq+i,PathBuf::from(strfield(item,"path")?)));}
@@ -538,12 +553,12 @@ mod local23 {
                 let stats=fs::read_to_string(path.join("worker-stats.txt"))?;let mut fields=stats.split_whitespace();
                 mode=fields.next().context("missing selected mode")?.to_string();let ms:f64=fields.next().context("missing GPU elapsed")?.parse()?;
                 ensure!(ms>0.0&&ms.is_finite(),"bad GPU timing");
-                println!("[MINER_ROUND27] worker={id} seq={jseq} calibration={} backend={mode} gpu_ms={ms:.6}",*jseq==0);
+                println!("[MINER_ROUND28] worker={id} seq={jseq} calibration={} backend={mode} gpu_ms={ms:.6}",*jseq==0);
                 if *jseq>0{gpu+=ms/1000.0;prepare+=item["prepare_s"].as_f64().unwrap_or(0.0);}
             }
             send(&mut s,&json!({"op":"submitbatch","seq":seq}))?;
             let a=recv(&mut r)?;ensure!(a["op"]=="queued"&&a["seq"].as_u64()==Some(seq as u64),"missing queued ack");
-            println!("[MINER_BATCH27] worker={id} seq={seq} jobs={count} queue_wait_s={wait:.6} batch_wall_s={batch_wall:.6}");
+            println!("[MINER_BATCH28] worker={id} seq={seq} jobs={count} queue_wait_s={wait:.6} batch_wall_s={batch_wall:.6}");
             if seq>0{queue_wait+=wait;}seq+=count;
         }
         let scan_wall=measured.elapsed().as_secs_f64();
@@ -554,7 +569,7 @@ mod local23 {
             else{ensure!(a["rejected"].as_u64()==Some(0)&&a["stale"].as_u64()==Some(0),"calibration share rejected/stale");}
         }
         let wall=measured.elapsed().as_secs_f64();
-        println!("[MINER_SUMMARY27] worker={id} backend={mode} fresh_jobs={ROUNDS} tiles={} accepted={accepted} rejected={rejected} stale={stale} gpu_TMAC_s={:.6} wall_TMAC_s={:.6} tiles_s={:.3} prepare_s={prepare:.6} verify_s={verify:.6} queue_wait_s={queue_wait:.6} scan_wall_s={scan_wall:.6} wall_s={wall:.6} gpu_scan_duty_pct={:.3} scope=local_share_test_no_block_submission",ROUNDS*production::TILES,mac*ROUNDS as f64/gpu/1e12,mac*ROUNDS as f64/wall/1e12,production::TILES as f64*ROUNDS as f64/wall,100.0*gpu/wall);
+        println!("[MINER_SUMMARY28] worker={id} backend={mode} fresh_jobs={ROUNDS} tiles={} accepted={accepted} rejected={rejected} stale={stale} gpu_TMAC_s={:.6} wall_TMAC_s={:.6} tiles_s={:.3} prepare_s={prepare:.6} verify_s={verify:.6} queue_wait_s={queue_wait:.6} scan_wall_s={scan_wall:.6} wall_s={wall:.6} gpu_scan_duty_pct={:.3} scope=local_share_test_no_block_submission",ROUNDS*production::TILES,mac*ROUNDS as f64/gpu/1e12,mac*ROUNDS as f64/wall/1e12,production::TILES as f64*ROUNDS as f64/wall,100.0*gpu/wall);
         ensure!(rejected==0&&stale==0,"rejected or stale shares");Ok(())
     }
     pub fn run(config:&Path,root:&Path,engine:&Path)->Result<()>{
@@ -581,7 +596,7 @@ mod local23 {
         let ids:Vec<i32>=list.lines().filter_map(|x|x.strip_prefix("GPU23 ordinal=")).filter_map(|x|x.split_whitespace().next()?.parse().ok()).collect();
         ensure!(!ids.is_empty(),"no supported SM89/SM120 GPU");
         let listener=TcpListener::bind("127.0.0.1:3333").context("cannot bind local pool port 3333")?;
-        println!("[POOL_LISTEN] 127.0.0.1:3333 protocol=local-v27-jsonl prefetch=4 batch=4 async_verify=1 persistent_gpu=1 single_context=1 resident_operands=1 rounds_per_gpu={ROUNDS} calibration=1");
+        println!("[POOL_LISTEN] 127.0.0.1:3333 protocol=local-v28-jsonl prefetch=8 batch=8 verify_lanes=3 async_verify=1 persistent_gpu=1 single_context=1 resident_operands=1 rounds_per_gpu={ROUNDS} calibration=1");
         let mut pairs=Vec::new();
         for id in ids{
             let client=TcpStream::connect("127.0.0.1:3333")?;
