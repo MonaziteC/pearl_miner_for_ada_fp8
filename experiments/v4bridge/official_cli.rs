@@ -213,6 +213,29 @@ mod production {
         println!("[PREP25_JOB] reuse_B={reuse} merkle_s={merkle_s:.6} quant_s={quant_s:.6} sample_s={sample_s:.6} io_s={:.6} total_s={:.6} samples={n}",now.elapsed().as_secs_f64(),start.elapsed().as_secs_f64());
         Ok(t)
     }
+
+    pub fn cache_test25(dir:&Path)->Result<()>{
+        let parent=BlockHeader::default();
+        let header=IncompleteBlockHeader{prev_block:parent.block_hash(),nbits:0x1d0fffff,..Default::default()};
+        let mut state=Prep25::default();
+        let j0=dir.join("job0");let j1=dir.join("job1");
+        let mut calls=0;
+        let mut exact=|e:&[u8],f:&[u8],m:usize,n:usize|{
+            calls+=1;ada_scan_noise_cpu25(e,f,m,n)
+        };
+        let t0=live25(&j0,header,parent,header.nbits,false,&mut state,&mut exact)?;
+        let t1=live25(&j1,header,parent,header.nbits,false,&mut state,&mut exact)?;
+        ensure!(calls==3,"B noise recomputed: calls={calls}");
+        ensure!(fs::read(j0.join("a.bin"))?!=fs::read(j1.join("a.bin"))?,"duplicate A");
+        ensure!(fs::read(j0.join("b.bin"))?==fs::read(j1.join("b.bin"))?,"cached B changed");
+        let p0=fs::read(j0.join("params.bin"))?;let p1=fs::read(j1.join("params.bin"))?;
+        ensure!(p0[20..52]!=p1[20..52],"duplicate jackpot key");
+        ensure!(std::sync::Arc::ptr_eq(&t0.bv,&t1.bv),"B tree not reused");
+        ensure!(std::sync::Arc::ptr_eq(&t0.bs,&t1.bs),"B scale tree not reused");
+        ensure!(ada_scan_digest(&header,&proof(&t0,0,0)?)?!=ada_scan_digest(&header,&proof(&t1,0,0)?)?,"duplicate digest");
+        println!("[CACHE25_GATE] fresh_A=2 distinct_keys=2 B_noise_calls=1 B_tree_shared=1 official_sample_checks=4 PASS");
+        Ok(())
+    }
     pub(super) fn verify25(t:&Trees,file:&Path,bits:u32)->Result<(usize,usize)>{
         let data=fs::read(file)?;ensure!(data.len()%36==0,"invalid hit record");
         let mut seen=std::collections::HashSet::new();let mut a=0;let mut b=0;
@@ -360,7 +383,7 @@ mod local23 {
                                 match child.noise(e,f,m,n){Ok(v)=>return Ok(v),Err(err)=>{eprintln!("[NOISE25_FALLBACK] worker={id} {err:#}");}}
                                 noise=None;
                             }
-                            production::ada_scan_noise_cpu25(e,f,m,n)
+                            zk_pow::v4::api::verify::ada_scan_noise_cpu25(e,f,m,n)
                         })?;
                         let prepare_s=now.elapsed().as_secs_f64();
                         println!("[POOL_JOB25] worker={id} seq={seq} height={height} tip={tip} prepare_s={prepare_s:.6}");
@@ -484,6 +507,7 @@ mod local23 {
 fn main()->Result<()>{
     let args:Vec<String>=std::env::args().collect();
     match args.get(1).map(String::as_str){
+        Some("cache-test25") if args.len()==3 => production::cache_test25(Path::new(&args[2])),
         Some("local-parser-test") if args.len()==2 => local23::parser_test(),
         Some("local-run") if args.len()==5 => local23::run(Path::new(&args[2]),Path::new(&args[3]),Path::new(&args[4])),
         Some("scan-generate") if args.len()==3 => production::generate_scan(Path::new(&args[2])),

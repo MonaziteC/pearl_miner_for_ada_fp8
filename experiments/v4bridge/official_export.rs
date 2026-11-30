@@ -123,7 +123,14 @@ where F:FnMut(&[u8],&[u8],usize,usize)->Result<Vec<f32>>{
         let ints:Vec<i8>=v.iter().map(|&x|x as i8).collect();
         let rows=ints.len()/k;let scales=vec![0x3f80u16;ints.len()/BLOCK_SIZE];
         let t=std::time::Instant::now();
-        let norms=exact_norms(&ints,&scales,rows,k,BLOCK_SIZE)?;
+        let norms={
+            use plonky2_maybe_rayon::*;
+            let chunks:Result<Vec<Vec<(u16,u16)>>>=(0..rows.div_ceil(32)).into_par_iter().map(|i|{
+                let lo=i*32;let hi=(lo+32).min(rows);
+                exact_norms(&ints[lo*k..hi*k],&scales[lo*k/BLOCK_SIZE..hi*k/BLOCK_SIZE],hi-lo,k,BLOCK_SIZE)
+            }).collect();
+            chunks?.concat()
+        };
         let norm_s=t.elapsed().as_secs_f64();
         let t=std::time::Instant::now();
         let external=noise_fn(&n.e,&n.f,rows,k)?;
