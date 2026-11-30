@@ -46,3 +46,26 @@ pub fn ada_bridge_record(header: &IncompleteBlockHeader, proof: &PlainProofV4) -
     ensure!(out.len()==33954,"record size changed");
     Ok(out)
 }
+
+// Production-shaped dense job bridge. The opened strip is authenticated
+// against a single shared commitment, not a concatenation of independent jobs.
+pub fn ada_scan_inputs(header:&IncompleteBlockHeader,proof:&PlainProofV4)->Result<(Vec<u8>,Vec<u8>,[u8;32],[u8;32])>{
+    use crate::v4::api::{public_params::Device,proof_utils::nbits_to_difficulty};
+    use primitive_types::U256;
+    let (pp,a,b)=prepare_policy_inputs(header,proof)?;
+    ensure!(pp.common().device==Device::B200 && pp.h()==16 && pp.w()==32,"unexpected scan layout");
+    let k=pp.common_dim();
+    let target=nbits_to_difficulty(header.nbits);
+    let adj=pp.h()*pp.w()*k;
+    let bound=if target>U256::MAX/adj {U256::MAX}else{target*adj};
+    let mut bytes=[0u8;32];bound.to_little_endian(&mut bytes);
+    Ok((a.built.noised_part,b.built.noised_part,pp.jackpot_key(header),bytes))
+}
+pub fn ada_scan_digest(header:&IncompleteBlockHeader,proof:&PlainProofV4)->Result<[u8;32]>{
+    use crate::v4::api::{utils::{B200,xor_fold_extract},layout::lane_assignment};
+    let (pp,a,b)=prepare_policy_inputs(header,proof)?;
+    let k=pp.common_dim() as usize;let h=pp.h() as usize;let w=pp.w() as usize;
+    let v=B200{}.matmul_fp8(&a.built.noised_part,&b.built.noised_part,None,h,w,k)?;
+    let msg=xor_fold_extract(&v,&lane_assignment(h,w));
+    Ok(compute_jackpot_ticket(&pp.noise_seeds(header).a,&msg).jackpot)
+}

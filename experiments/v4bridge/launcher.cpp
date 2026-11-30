@@ -94,22 +94,22 @@ static int execute(bool selftest){
     Log log(logfile);
     bool ok=false;
     try{
-        log.line("Pearl V4 Test - one-click edition");
+        log.line("Pearl V4 Miner Scan 0.21 - one-click edition");
         log.line("[RUN] "+std::string(stamp));
         log.line("[LOG] "+logfile.generic_string());
         if(!fs::is_regular_file("fp8-engine.exe")||!fs::is_regular_file("v4-official.exe")||
-           !fs::is_regular_file("v4_jobs/jobs.bin")||!fs::is_directory("v4_jobs/proofs"))
+           !fs::is_regular_file("scan_job/params.bin")||!fs::is_regular_file("scan_job/samples.bin"))
             throw std::runtime_error("Package incomplete. Extract the ENTIRE zip before launching.");
         if(selftest){
             log.line("[STAGE] CPU package self-test (no GPU required)");
-            ok=run(log,root/L"fp8-engine.exe",{L"--v4-cpu",L"v4_jobs"})==0;
+            ok=run(log,root/L"fp8-engine.exe",{L"--scan-cpu",L"scan_job"})==0;
         }else{
-            log.line("[STAGE 1/2] CPU reference, GPU detection, Ada exact and Blackwell native replay");
+            log.line("[STAGE 1/2] Shared V4 job: Ada fused mining scan and original native f780");
             // Fresh output directory prevents stale GPU results from being verified.
             telemetry(log,"BEFORE_GPU");
-            DWORD gpu=run(log,root/L"fp8-engine.exe",{L"--v4-jobs",L"v4_jobs",folder.generic_wstring()});
+            DWORD gpu=run(log,root/L"fp8-engine.exe",{L"--scan",L"scan_job",folder.generic_wstring()});
             telemetry(log,"AFTER_GPU");
-            log.line("[STAGE 2/2] Independent official verifier for each successful GPU");
+            log.line("[STAGE 2/2] Construct and verify actual shared-job Merkle proofs for GPU hits");
             std::vector<fs::path> results;
             for(const auto& e:fs::directory_iterator(folder)){
                 if(!e.is_regular_file())continue;
@@ -121,7 +121,7 @@ static int execute(bool selftest){
             ok=gpu==0&&!results.empty();
             for(const auto& r:results){
                 log.line("[VERIFY] "+r.generic_string());
-                if(run(log,root/L"v4-official.exe",{L"verify",L"v4_jobs",r.generic_wstring()})!=0)ok=false;
+                if(run(log,root/L"v4-official.exe",{L"scan-verify",L"scan_job",r.generic_wstring()})!=0)ok=false;
             }
             log.line("[VERIFIED_GPU_FILES] "+std::to_string(results.size()));
             if(results.empty())log.line("[ERROR] No fresh successful GPU result files.");

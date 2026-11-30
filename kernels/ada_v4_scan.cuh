@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: ISC
+// Production-shaped dense Pearl V4 scanner. One shared commitment, no
+// materialized output matrix; fused fold, keyed digest, bounded hit indices.
+// The 160x256 macro traversal matches f780; internal warp tile is 16x32.
+// Native f780 is linked unchanged as a separate SM120 CUDA translation unit.
+extern "C" int pm_f780_pack(const void*,void*,int,int,int,void*);
+extern "C" int pm_f780_launch(const void*,const void*,int,int,int,const void*,const void*,void*,void*,int,void*,int,void*,void*);
+
+HD inline uint32_t scan_fold21(uint32_t x,uint32_t v){
+    if(!(v&0x7fffffffu))v=0;
+    x=x*0x9e3779b1u+v;return (x<<13)|(x>>19);
+}
+template<int W,int B,int L,bool BOUNDS,bool MAD>
+__global__ void ada_scan21(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
+ const Meta15* am,const Meta15* bm,int m,int n,int k,const uint32_t* key,const uint32_t* bound,
+ uint32_t* count,uint32_t* hits,uint32_t* digests){
+    int lane=threadIdx.x&31,g=lane>>2,t=lane&3,warp=threadIdx.x/32;
+    int blocks_m=m/160,blocks_n=n/256,ng=k/32;
+    int macro=blockIdx.x;if(macro>=blocks_m*blocks_n)return;
+    int rb=macro%blocks_m,cb=macro/blocks_m;
+    for(int local=warp;local<80;local+=W){
+        int tr=rb*10+local/8,tc=cb*8+local%8,r=16*tr,c=32*tc;
+        uint32_t prev[4][4]={};
+        for(int s=0;s<ng;++s){
+            int64_t raw[4][4]={};
+#pragma unroll
+            for(int p=0;p<5;++p){
+                auto af=adj_a8(ad+index15<5,L,16>(p,r+g,s,m,ng)+4*t,32);
+#pragma unroll
+                for(int j=0;j<4;++j){
+                    auto bf=adj_b8(bd+index15<5,L,8>(p,c+8*j+g,s,n,ng)+4*t);
+                    int d[4]={};adj_mma8(af,bf,d);
+#pragma unroll
+                    for(int q=0;q<4;++q){
+                        int w=toom_weight14<B>(p);
+                        if constexpr(MAD){int64_t z;asm("mad.wide.s32 %0,%1,%2,%3;":"=l"(z):"r"(d[q]),"r"(w),"l"(raw[j][q]));raw[j][q]=z;}
+                        else raw[j][q]+=int64_t(d[q])*w;
+                    }
+                }
+            }
+#pragma unroll
+            for(int j=0;j<4;++j)for(int q=0;q<4;++q){
+                int row=r+g+(q>=2?8:0),col=c+8*j+2*t+(q&1);
+                const uint8_t* ar=a+size_t(row)*k+32*s;const uint8_t* br=b+size_t(col)*k+32*s;
+                const Meta15& aa=am[size_t(s)*m+row];const Meta15& bb=bm[size_t(s)*n+col];
+                if constexpr(BOUNDS)prev[j][q]=bounded15(ar,br,aa,bb,prev[j][q],raw[j][q]);
+                else prev[j][q]=replay13(ar,br,aa.p,bb.p,prev[j][q],raw[j][q]);
+            }
+        }
+        // Row fold across four lanes in precisely the official column order.
+        uint32_t lo=0,hi=0;
+#pragma unroll
+        for(int j=0;j<4;++j)for(int v=0;v<4;++v){
+            if(t==v){lo=scan_fold21(scan_fold21(lo,prev[j][0]),prev[j][1]);hi=scan_fold21(scan_fold21(hi,prev[j][2]),prev[j][3]);}
+            lo=__shfl_sync(0xffffffffu,lo,v,4);hi=__shfl_sync(0xffffffffu,hi,v,4);
+        }
+        uint32_t words[16];
+#pragma unroll
+        for(int i=0;i<8;++i){words[i]=__shfl_sync(0xffffffffu,lo,4*i);words[8+i]=__shfl_sync(0xffffffffu,hi,4*i);}
+        if(lane==0){
+            uint32_t d[8],kk[8];for(int i=0;i<8;++i)kk[i]=key[i];blake3_keyed64(kk,words,d);
+            size_t id=size_t(tr)*(n/32)+tc;
+            if(digests)for(int i=0;i<8;++i)digests[id*8+i]=d[i];
+            bool ok=true;for(int i=7;i>=0;--i){if(d[i]>bound[i]){ok=false;break;}if(d[i]<bound[i])break;}
+            if(ok){uint32_t x=atomicAdd(count,1u);if(x<uint32_t((m/16)*(n/32)))hits[x]=(uint32_t(tr)<<16)|uint32_t(tc);}
+        }
+    }
+}
+static int production_scan21(const std::string& dir,bool cpu,const std::string& results){
+    auto params=read(dir+"/params.bin",84);
+    if(std::memcmp(params.data(),"PRLSCN01",8))throw std::runtime_error("bad production bundle");
+    int m=int(le(params.data()+8)),n=int(le(params.data()+12)),k=int(le(params.data()+16));
+    if(m!=1600||n!=2560||k!=4096)throw std::runtime_error("unexpected production shape");
+    int tiles=(m/16)*(n/32),mac_blocks=(m/160)*(n/256);
+    auto a=read(dir+"/a.bin",size_t(m)*k),b=read(dir+"/b.bin",size_t(n)*k),samples=read(dir+"/samples.bin",16*36);
+    for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8");
+    uint32_t key[8],bound[8];for(int i=0;i<8;++i){key[i]=le(params.data()+20+4*i);bound[i]=le(params.data()+52+4*i);}
+    auto reference=[&](uint32_t id,uint32_t* d){
+        int r=int(id/(n/32))*16,c=int(id%(n/32))*32;uint32_t msg[16]={};
+        for(int i=0;i<16;++i)for(int j=0;j<32;++j)msg[i]=scan_fold21(msg[i],dot(a.data()+size_t(r+i)*k,b.data()+size_t(c+j)*k,k));
+        blake3_keyed64(key,msg,d);
+    };
+    int bad=0;for(int i=0;i<16;++i){auto z=samples.data()+36*i;uint32_t d[8];reference(le(z),d);for(int j=0;j<8;++j)bad+=d[j]!=le(z+4+4*j);}
+    std::printf("[SCAN_CPU_GATE] M=%d N=%d K=%d tiles=%d samples=16 word_bad=%d %s\n",m,n,k,tiles,bad,bad?"FAIL":"PASS");
+    if(bad)return 4;if(cpu)return 0;
+    int dc=0,tested=0;ck(cudaGetDeviceCount(&dc));bool fail=false;
+    std::vector<uint32_t> cross;
+    auto lut=toom_table14<64>(),lut80=toom_table14<80>();
+    for(int dev=0;dev<dc;++dev){
+        cudaDeviceProp prop{};ck(cudaGetDeviceProperties(&prop,dev));
+        bool native=prop.major==12&&prop.minor==0;
+        if(!native&&!(prop.major==8&&prop.minor==9))continue;
+        ++tested;ck(cudaSetDevice(dev));
+        Buffer<uint8_t> da(a.size()),db(b.size()),ad(a.size()*(native?1:5)),bd(b.size()*(native?1:5)),l64(lut.size()),l80(lut80.size());
+        Buffer<Meta15> am(native?1:a.size()/32),bm(native?1:b.size()/32);
+        Buffer<uint32_t> dk(8),dt(8),count(1),hits(tiles),dig(size_t(tiles)*8);
+        ck(cudaMemcpy(da.p,a.data(),a.size(),cudaMemcpyHostToDevice));ck(cudaMemcpy(db.p,b.data(),b.size(),cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(dk.p,key,32,cudaMemcpyHostToDevice));ck(cudaMemcpy(dt.p,bound,32,cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(l64.p,lut.data(),lut.size(),cudaMemcpyHostToDevice));ck(cudaMemcpy(l80.p,lut80.data(),lut80.size(),cudaMemcpyHostToDevice));
+        std::vector<uint32_t> got(size_t(tiles)*8),bestdig,besthits;
+        float best=1e30f;const char* bestname="";
+        Timer timer;
+        auto measure=[&](auto&& f){
+            f();ck(cudaDeviceSynchronize());
+            float times[3];
+            for(int i=0;i<3;++i){ck(cudaEventRecord(timer.a));f();ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));ck(cudaEventElapsedTime(times+i,timer.a,timer.b));}
+            std::sort(times,times+3);return times[1];
+        };
+        auto test=[&](const char* name,auto&& prep,auto&& scan){
+            auto run=[&](bool validation){ck(cudaMemsetAsync(count.p,0,4));scan(validation?dig.p:nullptr);ck(cudaGetLastError());};
+            prep();run(true);ck(cudaDeviceSynchronize());
+            ck(cudaMemcpy(got.data(),dig.p,got.size()*4,cudaMemcpyDeviceToHost));
+            uint32_t c=0;ck(cudaMemcpy(&c,count.p,4,cudaMemcpyDeviceToHost));
+            if(c>uint32_t(tiles))throw std::runtime_error("hit overflow");
+            std::vector<uint32_t> hh(c);if(c)ck(cudaMemcpy(hh.data(),hits.p,4*c,cudaMemcpyDeviceToHost));
+            std::vector<uint32_t> expected;
+            int errors=0;
+            for(int i=0;i<16;++i){auto z=samples.data()+36*i;auto id=le(z);for(int j=0;j<8;++j)errors+=got[size_t(id)*8+j]!=le(z+4+4*j);}
+            for(int id=0;id<tiles;++id){bool ok=true;for(int j=7;j>=0;--j){auto v=got[size_t(id)*8+j];if(v>bound[j]){ok=false;break;}if(v<bound[j])break;}if(ok)expected.push_back((uint32_t(id/(n/32))<<16)|uint32_t(id%(n/32)));}
+            std::sort(hh.begin(),hh.end());std::sort(expected.begin(),expected.end());
+            if(hh!=expected)++errors;
+            if(!bestdig.empty()&&got!=bestdig)++errors;
+            if(!cross.empty()&&got!=cross)++errors;
+            std::printf("[SCAN_GATE] device=%d backend=%s digest_samples=16 all_tiles=%d hits=%u mismatch=%d %s\n",dev,name,tiles,c,errors,errors?"FAIL":"PASS");
+            if(errors){fail=true;return;}
+            float ep=measure(prep),gp=measure([&](){run(false);}),full=measure([&](){prep();run(false);});
+            // Re-read production-mode hits to ensure digest-disabled scan has same decisions.
+            uint32_t c2=0;ck(cudaMemcpy(&c2,count.p,4,cudaMemcpyDeviceToHost));
+            if(c2!=c){fail=true;return;}
+            std::vector<uint32_t> hh2(c2);if(c2)ck(cudaMemcpy(hh2.data(),hits.p,4*c2,cudaMemcpyDeviceToHost));std::sort(hh2.begin(),hh2.end());
+            if(hh2!=hh){fail=true;return;}
+            std::printf("[SCAN_STAGE] device=%d backend=%s M=%d N=%d K=%d pack_ms=%.6f scan_ms=%.6f full_ms=%.6f scan_TMAC_s=%.6f full_TMAC_s=%.6f tiles_s=%.3f\n",dev,name,m,n,k,ep,gp,full,double(m)*n*k/(gp*1e9),double(m)*n*k/(full*1e9),1000.0*tiles/full);
+            if(full<best){best=full;bestname=name;bestdig=got;besthits=hh;}
+        };
+        if(native){
+            test("F780_NATIVE", [&](){ck(cudaError_t(pm_f780_pack(da.p,ad.p,m,k,0,nullptr)));ck(cudaError_t(pm_f780_pack(db.p,bd.p,n,k,1,nullptr)));},
+              [&](uint32_t* d){ck(cudaError_t(pm_f780_launch(ad.p,bd.p,m,n,k,dk.p,dt.p,count.p,hits.p,tiles,d,0,nullptr,nullptr)));});
+        }else{
+#define SCAN21(NAME,W,B,L,BOUNDS,MAD,LUT) \
+            test(NAME,[&](){encode15<5,L,16><<<(int(a.size())+127)/128,128>>>(da.p,LUT,ad.p,am.p,m,k);encode15<5,L,8><<<(int(b.size())+127)/128,128>>>(db.p,LUT,bd.p,bm.p,n,k);ck(cudaGetLastError());}, \
+              [&](uint32_t* d){ada_scan21<W,B,L,BOUNDS,MAD><<<mac_blocks,W*32>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());});
+            SCAN21("ADA_TOOM64_SLAB_8W",8,64,1,false,false,l64.p)
+            SCAN21("ADA_TOOM64_TILE_8W",8,64,2,false,false,l64.p)
+            SCAN21("ADA_TOOM64_TILE_4W",4,64,2,false,false,l64.p)
+            SCAN21("ADA_TOOM64_TILE_16W",16,64,2,false,false,l64.p)
+            SCAN21("ADA_TOOM80_TILE_8W",8,80,2,false,false,l80.p)
+            SCAN21("ADA_TOOM64_TILE_BOUNDS",8,64,2,true,false,l64.p)
+            SCAN21("ADA_TOOM64_TILE_MAD",8,64,2,false,true,l64.p)
+#undef SCAN21
+        }
+        if(bestdig.empty()){fail=true;continue;}
+        if(cross.empty())cross=bestdig;
+        std::string file=results+"/gpu-"+std::to_string(dev)+".bin";std::ofstream o(file,std::ios::binary);
+        auto put=[&](uint32_t v){char q[4];for(int j=0;j<4;++j)q[j]=char(v>>(8*j));o.write(q,4);};
+        for(uint32_t v:besthits){uint32_t id=(v>>16)*(n/32)+(v&65535u);put(id);for(int i=0;i<8;++i)put(bestdig[size_t(id)*8+i]);}
+        o.close();if(!o)throw std::runtime_error("write hits failed");
+        std::printf("[SCAN_BEST] device=%d name=%s backend=%s full_ms=%.6f full_TMAC_s=%.6f hits=%zu scope=preloaded_shared_job_pack_and_scan result=%s\n",dev,prop.name,bestname,best,double(m)*n*k/(best*1e9),besthits.size(),file.c_str());
+    }
+    if(tested==2&&!fail)std::printf("[SCAN_CROSS] all_tile_digests=%d PASS\n",tiles);
+    return fail||!tested?3:0;
+}

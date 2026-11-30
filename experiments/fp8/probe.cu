@@ -1099,10 +1099,17 @@ static bool native_cross16(int dev,const std::vector<uint8_t>& a,const std::vect
 }
 
 #include "../v4bridge/gpu_replay.cuh"
+#ifdef PEARL_SCAN21
+#include "../../kernels/ada_v4_scan.cuh"
+#endif
 
 int main(int argc,char** argv){
  std::setvbuf(stdout,nullptr,_IONBF,0);std::setvbuf(stderr,nullptr,_IONBF,0);
  try{
+#ifdef PEARL_SCAN21
+    if(argc==4&&std::string(argv[1])=="--scan")return production_scan21(argv[2],false,argv[3]);
+    if(argc==3&&std::string(argv[1])=="--scan-cpu")return production_scan21(argv[2],true,"");
+#endif
     if((argc==3||argc==4)&&std::string(argv[1])=="--v4-jobs")return v4_bench(argv[2],false,argc==4?argv[3]:argv[2]);
     if(argc==3&&std::string(argv[1])=="--v4-cpu")return v4_bench(argv[2],true);
     bool cpu_only=false,legacy=false;std::string dir="testdata/fp8";

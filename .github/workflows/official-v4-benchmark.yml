@@ -1,9 +1,11 @@
-name: Official Pearl V4 protocol benchmark
+name: Pearl V4 production-shaped miner scan
 on:
   push:
     branches: [main]
     paths:
       - 'experiments/v4bridge/**'
+      - 'kernels/ada_v4_scan.cuh'
+      - 'kernels/f780.cu'
       - '.github/workflows/official-v4-benchmark.yml'
   workflow_dispatch:
 permissions:
@@ -24,17 +26,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: official/zk-pow -> target
-      - name: Generate independent official candidates and verify them
+      - name: Generate one committed dense V4 mining job
         run: |
           python3 experiments/v4bridge/prepare_official.py official
           cd official/zk-pow
-          cargo run --locked --release --example ada_v4_bridge -- generate ../../v4_jobs 1024
+          cargo run --locked --release --example ada_v4_bridge -- scan-generate ../../scan_job
           cp target/release/examples/ada_v4_bridge ../../v4-official-linux
       - uses: actions/upload-artifact@v4
         with:
-          name: official-v4-jobs-and-linux-verifier
+          name: official-v4-scan-job-and-linux-verifier
           path: |
-            v4_jobs/
+            scan_job/
             v4-official-linux
           if-no-files-found: error
   gpu-windows:
@@ -60,17 +62,19 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - name: Compile protocol GPU replay and run CPU gate
+      - name: Compile Ada scanner and original native f780, CPU gate
         shell: pwsh
         run: |
-          nvcc -O3 -std=c++17 -cudart static -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 experiments/fp8/probe.cu -o dist/fp8-engine.exe
+          nvcc -O3 -std=c++17 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o f780.obj
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./dist/fp8-engine.exe --v4-cpu dist/v4_jobs
+          nvcc -O3 -std=c++17 -DPEARL_SCAN21 -cudart static -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 experiments/fp8/probe.cu f780.obj -o dist/fp8-engine.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./dist/fp8-engine.exe --scan-cpu dist/scan_job
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cl /nologo /O2 /MT /EHsc /std:c++17 /DUNICODE /D_UNICODE experiments/v4bridge/launcher.cpp /Fe:dist/Pearl-V4-Test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item dist/v4-official-linux -ErrorAction SilentlyContinue
-          Copy-Item experiments/v4bridge/README.md dist/README.txt
+          Copy-Item experiments/v4bridge/SCAN21.md dist/README.txt
       - name: Smoke-test packaged double-click launcher
         shell: pwsh
         run: |
@@ -84,7 +88,7 @@ jobs:
           Remove-Item dist/logs -Recurse -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V4-Test-020-Windows-OneClick
+          name: Pearl-V4-Miner-Scan-021-Windows-OneClick
           path: dist/
           if-no-files-found: error
   verifier-windows:
