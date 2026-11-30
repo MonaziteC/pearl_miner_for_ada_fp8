@@ -65,6 +65,20 @@ static DWORD run(Log& log,const fs::path& exe,const std::vector<std::wstring>& a
     log.line("[CHILD_EXIT] "+exe.filename().string()+" code="+std::to_string(code));log.flush();
     return code;
 }
+
+static void telemetry(Log& log,const char* phase){
+    wchar_t sys[MAX_PATH];UINT n=GetSystemDirectoryW(sys,MAX_PATH);
+    fs::path tool=n&&n<MAX_PATH?fs::path(sys)/L"nvidia-smi.exe":fs::path();
+    if(!fs::is_regular_file(tool)){
+        wchar_t pf[32768];DWORD k=GetEnvironmentVariableW(L"ProgramFiles",pf,32768);
+        if(k&&k<32768)tool=fs::path(pf)/L"NVIDIA Corporation"/L"NVSMI"/L"nvidia-smi.exe";
+    }
+    log.line(std::string("[TELEMETRY] ")+phase+" (snapshot, not in-kernel telemetry)");
+    if(!fs::is_regular_file(tool)){log.line("[TELEMETRY] nvidia-smi not found; optional");return;}
+    try{run(log,tool,{L"--query-gpu=index,name,pstate,clocks.current.graphics,clocks.current.memory,temperature.gpu,power.draw,utilization.gpu,memory.used",L"--format=csv"});}
+    catch(const std::exception& e){log.line(std::string("[TELEMETRY] unavailable: ")+e.what());}
+}
+
 static int execute(bool selftest){
     wchar_t module[32768];DWORD n=GetModuleFileNameW(nullptr,module,DWORD(sizeof(module)/sizeof(*module)));
     if(!n||n>=sizeof(module)/sizeof(*module))fail("GetModuleFileName");
@@ -92,7 +106,9 @@ static int execute(bool selftest){
         }else{
             log.line("[STAGE 1/2] CPU reference, GPU detection, Ada exact and Blackwell native replay");
             // Fresh output directory prevents stale GPU results from being verified.
+            telemetry(log,"BEFORE_GPU");
             DWORD gpu=run(log,root/L"fp8-engine.exe",{L"--v4-jobs",L"v4_jobs",folder.generic_wstring()});
+            telemetry(log,"AFTER_GPU");
             log.line("[STAGE 2/2] Independent official verifier for each successful GPU");
             std::vector<fs::path> results;
             for(const auto& e:fs::directory_iterator(folder)){
