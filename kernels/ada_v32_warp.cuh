@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: ISC
 // V32 exact K32 replay, explicit LOP3 and actual warp geometry diagnostics.
-__device__ __forceinline__ uint32_t maj32(uint32_t a,uint32_t b,uint32_t c){
+HD inline uint32_t maj32(uint32_t a,uint32_t b,uint32_t c){
+#ifdef __CUDA_ARCH__
     uint32_t r;asm("lop3.b32 %0,%1,%2,%3,0xe8;":"=r"(r):"r"(a),"r"(b),"r"(c));return r;
+#else
+    return (a&b)|(a&c)|(b&c);
+#endif
 }
-__device__ __forceinline__ uint32_t xor32(uint32_t a,uint32_t b,uint32_t c){
+HD inline uint32_t xor32(uint32_t a,uint32_t b,uint32_t c){
+#ifdef __CUDA_ARCH__
     uint32_t r;asm("lop3.b32 %0,%1,%2,%3,0x96;":"=r"(r):"r"(a),"r"(b),"r"(c));return r;
+#else
+    return a^b^c;
+#endif
 }
-template<int MODE,bool PROFILE> __device__ __forceinline__ uint32_t replay32(
+template<int MODE,bool PROFILE> HD inline uint32_t replay32(
  const uint8_t* a,const uint8_t* b,const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,WarpStats32& st){
     if constexpr(MODE==2&&!PROFILE)return replay13(a,b,ap,bp,prev,raw);
     uint32_t active=ap.nz&bp.nz,pp[5],carrybit=0;
@@ -23,26 +31,36 @@ template<int MODE,bool PROFILE> __device__ __forceinline__ uint32_t replay32(
         for(int j=0;j<5;++j)lt=maj32(lt,~pp[j],0u-uint32_t((threshold>>j)&1));
         mask=(threshold>30?active:lt&active);
     }
+#ifdef __CUDA_ARCH__
     if constexpr(PROFILE){
         unsigned any=__ballot_sync(0xffffffffu,mask!=0);
         unsigned carries=__ballot_sync(0xffffffffu,ct.sig&&ct.exp>=pe);
         int loops=__reduce_max_sync(0xffffffffu,__popc(mask));
         if((threadIdx.x&31)==0){++st.calls;st.all_clear+=any==0;st.mixed+=any!=0&&any!=0xffffffffu;st.all_residue+=any==0xffffffffu;st.lanes_residue+=__popc(any);st.loop_max_sum+=loops;st.carry_all+=carries==0xffffffffu;st.carry_lanes+=__popc(carries);}
     }
+#endif
     if(!active)return prev;
     int64_t sum;
     if(sh>0){
         int32_t res=0;uint32_t low=(1u<<sh)-1;
         while(mask){
-            int i=__ffs(mask)-1;mask&=mask-1;
+            int i=first32(mask);mask&=mask-1;
             uint8_t x=a[i],y=b[i];uint32_t z;
             if constexpr(MODE==1||MODE==3){int u=fixed_fp8(x),v=fixed_fp8(y);z=(uint32_t(u<0?-u:u)*uint32_t(v<0?-v:v))&low;}
             else{Term t=product(x,y);z=((t.sig>>17)<<(t.exp+12))&low;}
             res+=((x^y)&128)?-int32_t(z):int32_t(z);
         }
+#ifdef __CUDA_ARCH__
         sum=(raw-res)>>sh;
+#else
+        sum=(raw-res)/(int64_t(1)<<sh);
+#endif
     }else sum=raw*(int64_t(1)<<(-sh));
+#ifdef __CUDA_ARCH__
     return finish_normal(sum+aligned(ct,anchor),anchor);
+#else
+    return finish_window(sum+aligned(ct,anchor),anchor);
+#endif
 }
 template<int R,int C,int MODE,bool PROFILE=false>
 __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
@@ -208,3 +226,33 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
         }
 }
 
+
+template<int MODE> static bool gate_mode32(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,int m,int n,int k){
+    uint32_t rng=0x32a7e91bu;auto rnd=[&](){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return rng;};
+    unsigned long long groups=0;
+    for(int chain=0;chain<512;++chain){
+        int r=int(rnd()%m),c=int(rnd()%n);uint32_t prev=0;
+        for(int s=0;s<k/32;++s){
+            uint8_t aa[32],bb[32];const uint8_t* ar=a.data()+size_t(r)*k+s*32,*br=b.data()+size_t(c)*k+s*32;
+            if(chain>=256){
+                for(int i=0;i<32;++i){
+                    unsigned x=rnd()&255,y=rnd()&255;
+                    if((x&127)==127)x^=1;if((y&127)==127)y^=1;
+                    if(chain>=384&&i%5==0)x=0;
+                    if(chain>=448&&s%7==0){x=(i&1)?126:254;y=126;}
+                    aa[i]=uint8_t(x);bb[i]=uint8_t(y);
+                }
+                ar=aa;br=bb;
+            }
+            int64_t raw=0;for(int i=0;i<32;++i)raw+=int64_t(fixed_fp8(ar[i]))*fixed_fp8(br[i]);
+            WarpStats32 unused{};auto ap=make_planes(ar),bp=make_planes(br);
+            uint32_t want=group(ar,br,prev),got=replay32<MODE,false>(ar,br,ap,bp,prev,raw,unused);++groups;
+            if(got!=want){std::printf("[REPLAY32_CPU_GATE] mode=%d chain=%d group=%d got=%08x want=%08x FAIL\n",MODE,chain,s,got,want);return false;}
+            prev=want;
+        }
+    }
+    std::printf("[REPLAY32_CPU_GATE] mode=%d groups=%llu PASS\n",MODE,groups);return true;
+}
+bool cpu_gate32(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,int m,int n,int k){
+    return gate_mode32<0>(a,b,m,n,k)&&gate_mode32<1>(a,b,m,n,k)&&gate_mode32<2>(a,b,m,n,k)&&gate_mode32<3>(a,b,m,n,k);
+}
