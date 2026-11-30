@@ -252,6 +252,34 @@ mod production {
         println!("[CACHE25_GATE] fresh_A=2 distinct_keys=2 B_noise_calls=1 B_tree_shared=1 official_sample_checks=4 PASS");
         Ok(())
     }
+    pub fn resident_test27(dir:&Path)->Result<()>{
+        let parent=BlockHeader::default();
+        let header=IncompleteBlockHeader{prev_block:parent.block_hash(),nbits:0x1d0fffff,..Default::default()};
+        let mut state=Prep25::default();let mut a=Vec::new();let mut b=Vec::new();let mut calls=0;
+        let mut prev=None;
+        for seq in 0..2{
+            let path=dir.join(format!("job{seq}"));
+            let t=live25(&path,header,parent,header.nbits,false,true,&mut state,|e,f,v,row,m,n|{
+                let out=ada_quant_cpu26(e,f,v,row,m,n)?;calls+=1;
+                if m==M{a=out;}else{b=out;}Ok(Vec::new())
+            })?;
+            ensure!(!path.join("a.bin").exists()&&!path.join("b.bin").exists(),"full matrix file leaked");
+            let params=fs::read(path.join("params.bin"))?;let key=params[20..52].to_vec();
+            ensure!(prev.as_ref()!=Some(&key),"repeated resident key");prev=Some(key);
+            let req=fs::read(path.join("samples.bin"))?;let mut dg=Vec::new();let mut strips=Vec::new();
+            for rec in req.chunks_exact(36){
+                let id=u32::from_le_bytes(rec[..4].try_into()?)as usize;let tr=id/(N/W);let tc=id%(N/W);
+                dg.extend_from_slice(&rec[..4]);dg.extend_from_slice(&ada_scan_digest(&header,&proof(&t,tr,tc)?)?);
+                strips.extend_from_slice(&a[tr*H*K..(tr+1)*H*K]);strips.extend_from_slice(&b[tc*W*K..(tc+1)*W*K]);
+            }
+            fs::write(path.join("gpu-0.bin"),[])?;fs::write(path.join("gpu-samples.bin"),dg)?;fs::write(path.join("gpu-strips.bin"),&strips)?;
+            ensure!(verify25(&t,&path,0,header.nbits)?==(0,0),"resident verify gate");
+            strips[0]^=1;fs::write(path.join("gpu-strips.bin"),strips)?;
+            ensure!(verify25(&t,&path,0,header.nbits).is_err(),"corrupted resident strip accepted");
+        }
+        ensure!(calls==3,"resident cache failed");
+        println!("[RESIDENT27_GATE] fresh_A=2 B_quant=1 no_full_files=1 correct_samples=4 corruption_rejected=2 PASS");Ok(())
+    }
     pub(super) fn verify25(t:&Trees,path:&Path,id:i32,bits:u32)->Result<(usize,usize)>{
         use plonky2_maybe_rayon::*;
         let data=fs::read(path.join(format!("gpu-{id}.bin")))?;ensure!(data.len()%36==0,"invalid hit record");
@@ -584,6 +612,7 @@ mod local23 {
 fn main()->Result<()>{
     let args:Vec<String>=std::env::args().collect();
     match args.get(1).map(String::as_str){
+        Some("resident-test27") if args.len()==3 => production::resident_test27(Path::new(&args[2])),
         Some("cache-test25") if args.len()==3 => production::cache_test25(Path::new(&args[2])),
         Some("local-parser-test") if args.len()==2 => local23::parser_test(),
         Some("local-run") if args.len()==5 => local23::run(Path::new(&args[2]),Path::new(&args[3]),Path::new(&args[4])),

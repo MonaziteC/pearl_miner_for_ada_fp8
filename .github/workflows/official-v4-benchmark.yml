@@ -46,6 +46,8 @@ jobs:
           cargo run --locked --release --example ada_v4_bridge -- local-parser-test
           cargo run --locked --release --example ada_v4_bridge -- cache-test25 ../../cache25_ci
           rm -rf ../../cache25_ci
+          cargo run --locked --release --example ada_v4_bridge -- resident-test27 ../../resident27_ci
+          rm -rf ../../resident27_ci
           touch ../../scan_job/empty-share-test.bin
           cargo run --locked --release --example ada_v4_bridge -- scan-check-shares ../../scan_job ../../scan_job/empty-share-test.bin
           rm ../../scan_job/empty-share-test.bin
