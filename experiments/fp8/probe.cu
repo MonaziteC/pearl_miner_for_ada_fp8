@@ -436,6 +436,7 @@ template<int S> __global__ void subgroup_u32_kernel(const uint8_t* a,const uint8
 #include "adjacent_exact.cuh"
 #include "pipeline_exact.cuh"
 #include "toom_exact.cuh"
+#include "layout_exact.cuh"
 
 // ---- BLAKE3 single-block keyed compression ----
 inline uint32_t rotr(uint32_t x, int n) { return ((x >> n) | (x << (32 - n))); }
@@ -511,7 +512,7 @@ static size_t compare(const std::vector<uint32_t>& got,const std::vector<uint32_
 struct FastResult { double best_exact=0,best_native=0,best_candidate_e2e=0,best_kernel=0,best_crt_candidate=0; bool ok=true; };
 static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,
     const std::vector<uint32_t>& ref,const std::vector<uint8_t>* key,const std::vector<uint8_t>* want,
-    int m,int n,int k,const char* shape,bool bench,bool* eligible){
+    int m,int n,int k,const char* shape,bool bench,bool* eligible,bool focused=false){
     auto lut=make_prod_lut();
     auto d9a=digits(a),d9b=digits(b),d6a=digits6(a),d6b=digits6(b);
     auto h_a=half512(a),h_b=half512(b);
@@ -662,6 +663,69 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         encode14<6,true><<<(int(b.size())+127)/128,128>>>(db.p,lt64.p,r64gb.p,dpb.p,n,k);ck(cudaGetLastError());
     };
     r64g_prep();
+    auto t128=toom_table14<128>();Buffer<uint8_t> lt128(t128.size());
+    ck(cudaMemcpy(lt128.p,t128.data(),t128.size(),cudaMemcpyHostToDevice));
+    Buffer<Meta15> m15a(a.size()/32),m15b(b.size()/32);
+    Buffer<uint8_t> l64_0a(a.size()*5),l64_0b(b.size()*5);
+    auto l64_0_prep=[&](){
+        encode15<5,0,16><<<(int(a.size())+127)/128,128>>>(da.p,lt64.p,l64_0a.p,m15a.p,m,k);
+        encode15<5,0,8><<<(int(b.size())+127)/128,128>>>(db.p,lt64.p,l64_0b.p,m15b.p,n,k);ck(cudaGetLastError());
+    };
+    l64_0_prep();
+    Buffer<uint8_t> l64_1a(a.size()*5),l64_1b(b.size()*5);
+    auto l64_1_prep=[&](){
+        encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,lt64.p,l64_1a.p,m15a.p,m,k);
+        encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,lt64.p,l64_1b.p,m15b.p,n,k);ck(cudaGetLastError());
+    };
+    l64_1_prep();
+    Buffer<uint8_t> l64_2a(a.size()*5),l64_2b(b.size()*5);
+    auto l64_2_prep=[&](){
+        encode15<5,2,16><<<(int(a.size())+127)/128,128>>>(da.p,lt64.p,l64_2a.p,m15a.p,m,k);
+        encode15<5,2,8><<<(int(b.size())+127)/128,128>>>(db.p,lt64.p,l64_2b.p,m15b.p,n,k);ck(cudaGetLastError());
+    };
+    l64_2_prep();
+    Buffer<uint8_t> l80_0a(a.size()*5),l80_0b(b.size()*5);
+    auto l80_0_prep=[&](){
+        encode15<5,0,16><<<(int(a.size())+127)/128,128>>>(da.p,lt80.p,l80_0a.p,m15a.p,m,k);
+        encode15<5,0,8><<<(int(b.size())+127)/128,128>>>(db.p,lt80.p,l80_0b.p,m15b.p,n,k);ck(cudaGetLastError());
+    };
+    l80_0_prep();
+    Buffer<uint8_t> l80_1a(a.size()*5),l80_1b(b.size()*5);
+    auto l80_1_prep=[&](){
+        encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,lt80.p,l80_1a.p,m15a.p,m,k);
+        encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,lt80.p,l80_1b.p,m15b.p,n,k);ck(cudaGetLastError());
+    };
+    l80_1_prep();
+    Buffer<uint8_t> l80_2a(a.size()*5),l80_2b(b.size()*5);
+    auto l80_2_prep=[&](){
+        encode15<5,2,16><<<(int(a.size())+127)/128,128>>>(da.p,lt80.p,l80_2a.p,m15a.p,m,k);
+        encode15<5,2,8><<<(int(b.size())+127)/128,128>>>(db.p,lt80.p,l80_2b.p,m15b.p,n,k);ck(cudaGetLastError());
+    };
+    l80_2_prep();
+    Buffer<uint8_t> l128_0a(a.size()*5),l128_0b(b.size()*5);
+    auto l128_0_prep=[&](){
+        encode15<5,0,16><<<(int(a.size())+127)/128,128>>>(da.p,lt128.p,l128_0a.p,m15a.p,m,k);
+        encode15<5,0,8><<<(int(b.size())+127)/128,128>>>(db.p,lt128.p,l128_0b.p,m15b.p,n,k);ck(cudaGetLastError());
+    };
+    l128_0_prep();
+    Buffer<uint8_t> l128_1a(a.size()*5),l128_1b(b.size()*5);
+    auto l128_1_prep=[&](){
+        encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,lt128.p,l128_1a.p,m15a.p,m,k);
+        encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,lt128.p,l128_1b.p,m15b.p,n,k);ck(cudaGetLastError());
+    };
+    l128_1_prep();
+    Buffer<uint8_t> l128_2a(a.size()*5),l128_2b(b.size()*5);
+    auto l128_2_prep=[&](){
+        encode15<5,2,16><<<(int(a.size())+127)/128,128>>>(da.p,lt128.p,l128_2a.p,m15a.p,m,k);
+        encode15<5,2,8><<<(int(b.size())+127)/128,128>>>(db.p,lt128.p,l128_2b.p,m15b.p,n,k);ck(cudaGetLastError());
+    };
+    l128_2_prep();
+    Buffer<uint8_t> l0_2a(a.size()*6),l0_2b(b.size()*6);
+    auto l0_2_prep=[&](){
+        encode15<6,2,16><<<(int(a.size())+127)/128,128>>>(da.p,lt64.p,l0_2a.p,m15a.p,m,k);
+        encode15<6,2,8><<<(int(b.size())+127)/128,128>>>(db.p,lt64.p,l0_2b.p,m15b.p,n,k);ck(cudaGetLastError());
+    };
+    l0_2_prep();
     adj_prep();adj_factor_prep();radix_prep();
     sparse7_prep();sparse9_prep();sparse10_prep();crt_prep();
     factor_prep();limb_prep();raw_launch();
@@ -686,10 +750,12 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         "SPARSE_INT8_7","SPARSE_INT8_7_E2E","SPARSE_INT8_7_8W","SPARSE_FP16_9","SPARSE_FP16_9_E2E","SPARSE_FP16_10","SPARSE_FP16_10_E2E",
         "ADJ255256","ADJ255256_E2E","ADJ255256_8W","ADJ255256_16x16","ADJ255256_32x8","ADJ255256_32x16","ADJ255256_16x16_E2E","ADJ255256_32x8_E2E","ADJ255256_CHAIN","ADJ_FACTOR2","ADJ_FACTOR2_E2E","ADJ_FACTOR1","ADJ_FACTOR1_E2E","ADJ_FACTOR2_16x16","FUSE7","FUSE7_E2E","FUSE7_8W","FUSE7_16x16","FUSE7_32x8","FUSE7_32x16","FUSE7_16x16_E2E","FUSE7_32x8_E2E","TILE7_16x16","TILE7_32x8","FUSE9","FUSE9_E2E","FUSE10","FUSE10_E2E","FUSE10_16x16","FUSE10_32x8","FUSE10_16x16_E2E",
         "R64_DIRECT","R64_DIRECT_FAST","R64_DIRECT_FAST_E2E","R64_32x8","R64_32x8_E2E","R64_16x16_E2E","R64_32x16_E2E","R64_PIPE_SERIAL","R64_PIPE2","R64_PIPE2_E2E","R64_PIPE4_E2E","R64_PIPE_32x8_E2E","R64_PIPE_16x16_E2E","ADJ_DIRECT_FAST","ADJ_DIRECT_32x8_E2E","ADJ_DIRECT_32x8_8W_E2E","ADJ_PIPE_SERIAL","ADJ_PIPE2","ADJ_PIPE2_E2E","ADJ_PIPE4_E2E","ADJ_PIPE_32x8_E2E","ADJ_PIPE_16x16_E2E","H512_DIRECT_32x8_E2E","H512_PIPE2_E2E","H512_PIPE_32x8_E2E",
-        "TOOM64_16x8","TOOM64_16x8_E2E","TOOM64_32x8","TOOM64_32x8_E2E","TOOM64_32x8_2W_E2E","TOOM64_32x8_8W_E2E","TOOM64_16x16_E2E","TOOM64_32x16_E2E","TOOM64_WIDE_32x8_E2E","TOOM64_PAIR_16x8_E2E","TOOM64_PAIR_32x8_E2E","TOOM64_G_16x8_E2E","TOOM64_G_32x8_E2E","TOOM64_G_32x8_2W_E2E","TOOM64_G_32x8_8W_E2E","TOOM64_G_16x16_E2E","TOOM64_G_32x16_E2E","TOOM64_G_PAIR_32x8_E2E","TOOM80_32x8_E2E","TOOM80_16x8_E2E","TOOM80_G_32x8_E2E","TOOM80_G_16x8_E2E","R64_G_16x8_E2E","R64_G_32x8_E2E","R64_G_32x8_2W_E2E","R64_G_32x8_8W_E2E","R64_G_16x16_E2E","R64_G_32x16_E2E","R64_G_WIDE_32x8_E2E","R64_G_PAIR_32x8_E2E"};
+        "TOOM64_16x8","TOOM64_16x8_E2E","TOOM64_32x8","TOOM64_32x8_E2E","TOOM64_32x8_2W_E2E","TOOM64_32x8_8W_E2E","TOOM64_16x16_E2E","TOOM64_32x16_E2E","TOOM64_WIDE_32x8_E2E","TOOM64_PAIR_16x8_E2E","TOOM64_PAIR_32x8_E2E","TOOM64_G_16x8_E2E","TOOM64_G_32x8_E2E","TOOM64_G_32x8_2W_E2E","TOOM64_G_32x8_8W_E2E","TOOM64_G_16x16_E2E","TOOM64_G_32x16_E2E","TOOM64_G_PAIR_32x8_E2E","TOOM80_32x8_E2E","TOOM80_16x8_E2E","TOOM80_G_32x8_E2E","TOOM80_G_16x8_E2E","R64_G_16x8_E2E","R64_G_32x8_E2E","R64_G_32x8_2W_E2E","R64_G_32x8_8W_E2E","R64_G_16x16_E2E","R64_G_32x16_E2E","R64_G_WIDE_32x8_E2E","R64_G_PAIR_32x8_E2E",
+        "CLEAN64_G_16x8_E2E","CLEAN64_G_32x8_E2E","CLEAN64_G_32x8_8W_E2E","CLEAN80_G_32x8_E2E","CLEAN80_G_16x8_E2E","SLAB64_16x8_E2E","SLAB64_32x8_E2E","SLAB80_32x8_E2E","TILE64_16x8_E2E","TILE64_32x8_E2E","TILE64_32x8_2W_E2E","TILE64_32x8_8W_E2E","TILE64_16x16_E2E","TILE64_32x16_E2E","TILE80_16x8_E2E","TILE80_32x8_E2E","TILE80_32x8_8W_E2E","TILE80_32x8_COL_E2E","TILE80_32x8_GROUP4_E2E","TILE80_32x8_BOUNDS_E2E","TILE80_16x8_BOUNDS_E2E","TILE80_32x8_MAD_E2E","TILE80_32x8_BOUNDS_MAD_E2E","TOOM128_G_32x8_E2E","TOOM128_SLAB_32x8_E2E","TOOM128_TILE_32x8_E2E","TOOM128_TILE_32x8_8W_E2E","TOOM128_TILE_16x8_E2E","R64_TILE_32x8_E2E","R64_TILE_32x8_MAD_E2E","R64_TILE_16x8_E2E","TILE80_32x8_KERNEL"};
     std::vector<uint32_t> got(ref.size());
     Timer timer;FastResult res;
-    for(int t=0;t<168;++t){
+    for(int t=0;t<200;++t){
+        if(focused&&t<168&&t!=0&&t!=1&&t!=14&&t!=15&&t!=117&&t!=150&&t!=152&&t!=158&&t!=159&&t!=163&&t!=166)continue;
         unsigned long long* check_ptr=nullptr;
         auto launch=[&](){
             switch(t){
@@ -861,6 +927,38 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
                 case 165:if(check_ptr)resource14(toom14_kernel<4,0,2,2,true,false,false>,128,dev,shape,names[t]);r64g_prep();toom14_kernel<4,0,2,2,true,false,false><<<((m/32)*(n/16)+3)/4,128>>>(da.p,db.p,r64ga.p,r64gb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
                 case 166:if(check_ptr)resource14(toom14_kernel<4,0,2,1,true,true,false>,128,dev,shape,names[t]);r64g_prep();toom14_kernel<4,0,2,1,true,true,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,r64ga.p,r64gb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
                 case 167:if(check_ptr)resource14(toom14_kernel<4,0,2,1,true,false,true>,128,dev,shape,names[t]);r64g_prep();toom14_kernel<4,0,2,1,true,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,r64ga.p,r64gb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 168:l64_0_prep();if(check_ptr){resource14(kernel15<4,64,1,1,0,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,64,1,1,0,0,false,false,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l64_0a.p,l64_0b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,64,1,1,0,0,false,false,false><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l64_0a.p,l64_0b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 169:l64_0_prep();if(check_ptr){resource14(kernel15<4,64,2,1,0,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,64,2,1,0,0,false,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l64_0a.p,l64_0b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,64,2,1,0,0,false,false,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l64_0a.p,l64_0b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 170:l64_0_prep();if(check_ptr){resource14(kernel15<8,64,2,1,0,0,false,false,false>,256,dev,shape,names[t]);kernel15<8,64,2,1,0,0,false,false,true><<<((m/32)*(n/8)+7)/8,256>>>(da.p,db.p,l64_0a.p,l64_0b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<8,64,2,1,0,0,false,false,false><<<((m/32)*(n/8)+7)/8,256>>>(da.p,db.p,l64_0a.p,l64_0b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 171:l80_0_prep();if(check_ptr){resource14(kernel15<4,80,2,1,0,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,80,2,1,0,0,false,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_0a.p,l80_0b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,80,2,1,0,0,false,false,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_0a.p,l80_0b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 172:l80_0_prep();if(check_ptr){resource14(kernel15<4,80,1,1,0,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,80,1,1,0,0,false,false,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l80_0a.p,l80_0b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,80,1,1,0,0,false,false,false><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l80_0a.p,l80_0b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 173:l64_1_prep();if(check_ptr){resource14(kernel15<4,64,1,1,1,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,64,1,1,1,0,false,false,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l64_1a.p,l64_1b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,64,1,1,1,0,false,false,false><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l64_1a.p,l64_1b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 174:l64_1_prep();if(check_ptr){resource14(kernel15<4,64,2,1,1,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,64,2,1,1,0,false,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l64_1a.p,l64_1b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,64,2,1,1,0,false,false,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l64_1a.p,l64_1b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 175:l80_1_prep();if(check_ptr){resource14(kernel15<4,80,2,1,1,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,80,2,1,1,0,false,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_1a.p,l80_1b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,80,2,1,1,0,false,false,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_1a.p,l80_1b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 176:l64_2_prep();if(check_ptr){resource14(kernel15<4,64,1,1,2,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,64,1,1,2,0,false,false,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l64_2a.p,l64_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,64,1,1,2,0,false,false,false><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l64_2a.p,l64_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 177:l64_2_prep();if(check_ptr){resource14(kernel15<4,64,2,1,2,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,64,2,1,2,0,false,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l64_2a.p,l64_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,64,2,1,2,0,false,false,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l64_2a.p,l64_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 178:l64_2_prep();if(check_ptr){resource14(kernel15<2,64,2,1,2,0,false,false,false>,64,dev,shape,names[t]);kernel15<2,64,2,1,2,0,false,false,true><<<((m/32)*(n/8)+1)/2,64>>>(da.p,db.p,l64_2a.p,l64_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<2,64,2,1,2,0,false,false,false><<<((m/32)*(n/8)+1)/2,64>>>(da.p,db.p,l64_2a.p,l64_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 179:l64_2_prep();if(check_ptr){resource14(kernel15<8,64,2,1,2,0,false,false,false>,256,dev,shape,names[t]);kernel15<8,64,2,1,2,0,false,false,true><<<((m/32)*(n/8)+7)/8,256>>>(da.p,db.p,l64_2a.p,l64_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<8,64,2,1,2,0,false,false,false><<<((m/32)*(n/8)+7)/8,256>>>(da.p,db.p,l64_2a.p,l64_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 180:l64_2_prep();if(check_ptr){resource14(kernel15<4,64,1,2,2,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,64,1,2,2,0,false,false,true><<<((m/16)*(n/16)+3)/4,128>>>(da.p,db.p,l64_2a.p,l64_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,64,1,2,2,0,false,false,false><<<((m/16)*(n/16)+3)/4,128>>>(da.p,db.p,l64_2a.p,l64_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 181:l64_2_prep();if(check_ptr){resource14(kernel15<4,64,2,2,2,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,64,2,2,2,0,false,false,true><<<((m/32)*(n/16)+3)/4,128>>>(da.p,db.p,l64_2a.p,l64_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,64,2,2,2,0,false,false,false><<<((m/32)*(n/16)+3)/4,128>>>(da.p,db.p,l64_2a.p,l64_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 182:l80_2_prep();if(check_ptr){resource14(kernel15<4,80,1,1,2,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,80,1,1,2,0,false,false,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,80,1,1,2,0,false,false,false><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 183:l80_2_prep();if(check_ptr){resource14(kernel15<4,80,2,1,2,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,80,2,1,2,0,false,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,80,2,1,2,0,false,false,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 184:l80_2_prep();if(check_ptr){resource14(kernel15<8,80,2,1,2,0,false,false,false>,256,dev,shape,names[t]);kernel15<8,80,2,1,2,0,false,false,true><<<((m/32)*(n/8)+7)/8,256>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<8,80,2,1,2,0,false,false,false><<<((m/32)*(n/8)+7)/8,256>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 185:l80_2_prep();if(check_ptr){resource14(kernel15<4,80,2,1,2,1,false,false,false>,128,dev,shape,names[t]);kernel15<4,80,2,1,2,1,false,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,80,2,1,2,1,false,false,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 186:l80_2_prep();if(check_ptr){resource14(kernel15<4,80,2,1,2,2,false,false,false>,128,dev,shape,names[t]);kernel15<4,80,2,1,2,2,false,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,80,2,1,2,2,false,false,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 187:l80_2_prep();if(check_ptr){resource14(kernel15<4,80,2,1,2,0,true,false,false>,128,dev,shape,names[t]);kernel15<4,80,2,1,2,0,true,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,80,2,1,2,0,true,false,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 188:l80_2_prep();if(check_ptr){resource14(kernel15<4,80,1,1,2,0,true,false,false>,128,dev,shape,names[t]);kernel15<4,80,1,1,2,0,true,false,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,80,1,1,2,0,true,false,false><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 189:l80_2_prep();if(check_ptr){resource14(kernel15<4,80,2,1,2,0,false,true,false>,128,dev,shape,names[t]);kernel15<4,80,2,1,2,0,false,true,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,80,2,1,2,0,false,true,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 190:l80_2_prep();if(check_ptr){resource14(kernel15<4,80,2,1,2,0,true,true,false>,128,dev,shape,names[t]);kernel15<4,80,2,1,2,0,true,true,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,80,2,1,2,0,true,true,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 191:l128_0_prep();if(check_ptr){resource14(kernel15<4,128,2,1,0,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,128,2,1,0,0,false,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l128_0a.p,l128_0b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,128,2,1,0,0,false,false,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l128_0a.p,l128_0b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 192:l128_1_prep();if(check_ptr){resource14(kernel15<4,128,2,1,1,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,128,2,1,1,0,false,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l128_1a.p,l128_1b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,128,2,1,1,0,false,false,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l128_1a.p,l128_1b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 193:l128_2_prep();if(check_ptr){resource14(kernel15<4,128,2,1,2,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,128,2,1,2,0,false,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l128_2a.p,l128_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,128,2,1,2,0,false,false,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l128_2a.p,l128_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 194:l128_2_prep();if(check_ptr){resource14(kernel15<8,128,2,1,2,0,false,false,false>,256,dev,shape,names[t]);kernel15<8,128,2,1,2,0,false,false,true><<<((m/32)*(n/8)+7)/8,256>>>(da.p,db.p,l128_2a.p,l128_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<8,128,2,1,2,0,false,false,false><<<((m/32)*(n/8)+7)/8,256>>>(da.p,db.p,l128_2a.p,l128_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 195:l128_2_prep();if(check_ptr){resource14(kernel15<4,128,1,1,2,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,128,1,1,2,0,false,false,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l128_2a.p,l128_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,128,1,1,2,0,false,false,false><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l128_2a.p,l128_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 196:l0_2_prep();if(check_ptr){resource14(kernel15<4,0,2,1,2,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,0,2,1,2,0,false,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l0_2a.p,l0_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,0,2,1,2,0,false,false,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l0_2a.p,l0_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 197:l0_2_prep();if(check_ptr){resource14(kernel15<4,0,2,1,2,0,false,true,false>,128,dev,shape,names[t]);kernel15<4,0,2,1,2,0,false,true,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l0_2a.p,l0_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,0,2,1,2,0,false,true,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l0_2a.p,l0_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 198:l0_2_prep();if(check_ptr){resource14(kernel15<4,0,1,1,2,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,0,1,1,2,0,false,false,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l0_2a.p,l0_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,0,1,1,2,0,false,false,false><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,l0_2a.p,l0_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
+                case 199:if(check_ptr){resource14(kernel15<4,80,2,1,2,0,false,false,false>,128,dev,shape,names[t]);kernel15<4,80,2,1,2,0,false,false,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);}kernel15<4,80,2,1,2,0,false,false,false><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,l80_2a.p,l80_2b.p,m15a.p,m15b.p,out.p,m,n,k,check_ptr);break;
             }
             ck(cudaGetLastError());
         };
@@ -869,7 +967,7 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         launch();ck(cudaDeviceSynchronize());ck(cudaMemcpy(got.data(),out.p,got.size()*4,cudaMemcpyDeviceToHost));
         if(t>=62){
             ck(cudaMemcpy(cr,crstats.p,sizeof(cr),cudaMemcpyDeviceToHost));check_ptr=nullptr;
-            std::printf("[%s] device=%d shape=%s backend=%s checked=%llu mismatch=%llu max_est_error=%llu status=%s\n",t>=138?"TOOM14_RAW_GATE":t>=113?"PIPE13_RAW_GATE":t>=96?"FUSED_RAW_GATE":t>=82?"ADJ_RAW_GATE":t>=75?"SPARSE_RAW_GATE":"CRT_RAW_GATE",dev,shape,names[t],cr[1],cr[0],cr[2],cr[0]?"FAIL":"PASS");
+            std::printf("[%s] device=%d shape=%s backend=%s checked=%llu mismatch=%llu max_est_error=%llu status=%s\n",t>=168?"LAYOUT15_RAW_GATE":t>=138?"TOOM14_RAW_GATE":t>=113?"PIPE13_RAW_GATE":t>=96?"FUSED_RAW_GATE":t>=82?"ADJ_RAW_GATE":t>=75?"SPARSE_RAW_GATE":"CRT_RAW_GATE",dev,shape,names[t],cr[1],cr[0],cr[2],cr[0]?"FAIL":"PASS");
         }
         size_t bad=compare(got,ref,names[t],dev,k,n);
         size_t tb=key&&want?tickets(got,*key,*want,m,n):0;
@@ -879,7 +977,7 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         if(candidate&&t>=33&&rbad)eligible[t]=false;
         if(bad||tb||cr[0]){eligible[t]=false;if(required)res.ok=false;}
         double speed=0;
-        bool time_this=bench&&(t>=138||t==113||t==114||t==115||t==116||t==117||t==118||t==119||t==123||t==127||t==74||t==71||t==72||t==73||t==76||t==87||t==86||t==89||t==83||t==97||t==0||t==1||t==2||t==7||t==14||t==15||t==33||t==34||t==35||t==40||t==42||t==49||t==51||t==53||t==56||t==61||t==65||t==66||t==68||t==70);
+        bool time_this=bench&&(t>=168||t==139||t==141||t==143||t==149||t==150||t==154||t==158||t==159||t==161||t==163||t==166||t==113||t==114||t==115||t==116||t==117||t==118||t==119||t==123||t==127||t==74||t==71||t==72||t==73||t==76||t==87||t==86||t==89||t==83||t==97||t==0||t==1||t==2||t==7||t==14||t==15||t==33||t==34||t==35||t==40||t==42||t==49||t==51||t==53||t==56||t==61||t==65||t==66||t==68||t==70);
         if(time_this){
             auto timed=[&](int reps){
                 ck(cudaEventRecord(timer.a));for(int i=0;i<reps;++i)launch();
@@ -893,7 +991,7 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
             std::printf("[FAST_TIMING] device=%d shape=%s backend=%s reps=%d min_ms=%.6f median_ms=%.6f max_ms=%.6f\n",dev,shape,names[t],reps,ts[0],ts[1],ts[2]);
             if(!exact&&(!bad||major==8))res.best_native=std::max(res.best_native,speed);
             // The unproven FP16 hardware candidate is reported but excluded from the exact performance gate.
-            if(exact&&!candidate&&(t<22||t==25||t==32||t==42||t==51||t==61||t==65||t==76||t==97||t==102||t==103||t==115||t==117||t==118||t==119||t==122||t==123||t==124||t==125||t==139||t==141||t==142||t==143||t==144||t==145||t==146||t==147||t==148||t==149||t==150||t==151||t==152||t==153||t==154||t==155||t==156||t==157||t==158||t==159||t==160||t==161||t==162||t==163||t==164||t==165||t==166||t==167)&&eligible[t]&&!bad&&!tb)res.best_exact=std::max(res.best_exact,speed);
+            if(exact&&!candidate&&(t<22||t==25||t==32||t==42||t==51||t==61||t==65||t==76||t==97||t==102||t==103||t==115||t==117||t==118||t==119||t==122||t==123||t==124||t==125||t==139||t==141||t==142||t==143||t==144||t==145||t==146||t==147||t==148||t==149||t==150||t==151||t==152||t==153||t==154||t==155||t==156||t==157||t==158||t==159||t==160||t==161||t==162||t==163||t==164||t==165||t==166||t==167||t==168||t==169||t==170||t==171||t==172||t==173||t==174||t==175||t==176||t==177||t==178||t==179||t==180||t==181||t==182||t==183||t==184||t==185||t==186||t==187||t==188||t==189||t==190||t==191||t==192||t==193||t==194||t==195||t==196||t==197||t==198)&&eligible[t]&&!bad&&!tb)res.best_exact=std::max(res.best_exact,speed);
             if((t==34||t==37||t==45||t==56||t==57||t==79||t==81||t==107||t==109||t==112||t==135||t==136||t==137)&&eligible[t]&&!bad&&!tb&&!rbad)res.best_candidate_e2e=std::max(res.best_candidate_e2e,speed);
             if(exact&&eligible[t]&&!bad&&!tb&&!candidate)res.best_kernel=std::max(res.best_kernel,speed);
             if((t==68||t==70||t==71||t==74||t==83||t==88||t==89||t==92||t==127||t==128||t==131||t==132||t==133||t==134)&&eligible[t]&&!bad&&!tb&&!cr[0])res.best_crt_candidate=std::max(res.best_crt_candidate,speed);
@@ -919,7 +1017,7 @@ int main(int argc,char** argv){
     constexpr int M=160,N=256,K=1024;
     auto a=read(dir+"/a.bin",M*K),b=read(dir+"/b.bin",N*K),key=read(dir+"/jkey.bin",32),want=read(dir+"/tickets.bin",80*32);
     for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8 input");
-    std::printf("[VERSION] alpha=0.14 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
+    std::printf("[VERSION] alpha=0.15 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
     const int ks[]={32,128,1024}; std::vector<uint32_t> ref[3];
     for(int z=0;z<3;++z){
         int k=ks[z];ref[z].resize(M*N);auto t=std::chrono::steady_clock::now();
@@ -1026,14 +1124,25 @@ int main(int argc,char** argv){
     replay_ok=replay13_cpu_gate(ia,ib,ir,IM,IN,IK,"independent4096")&&replay_ok;
     auto toom64=toom_table14<64>(),toom80=toom_table14<80>();
     bool toom_ok=toom_cpu_gate14<64>(toom64)&&toom_cpu_gate14<80>(toom80);
-    if(!limb_ok||raw_bad||long_bad||packed_bad||packed_long_bad||qc.bad||qs.bad||ql.bad||!adapt_ok||!factor_ok||!crt_ok||!sparse_ok||!adj_ok||!fuse_ok||!replay_ok||!toom_ok)return 4;if(cpu_only)return 0;
+    auto toom128=toom_table14<128>();toom_ok=toom_cpu_gate14<128>(toom128)&&toom_ok;
+    bool bound_ok=bound15_gate(a,b,ref[2],M,N,K,"fixture1024");
+    bound_ok=bound15_gate(sa,sb,sr,SM,SN,SK,"stress1024")&&bound_ok;
+    bound_ok=bound15_gate(ua,ub,ur,UM,UN,LK,"unique4096")&&bound_ok;
+    bound_ok=bound15_gate(ia,ib,ir,IM,IN,IK,"independent4096")&&bound_ok;
+    if(!limb_ok||raw_bad||long_bad||packed_bad||packed_long_bad||qc.bad||qs.bad||ql.bad||!adapt_ok||!factor_ok||!crt_ok||!sparse_ok||!adj_ok||!fuse_ok||!replay_ok||!toom_ok||!bound_ok)return 4;if(cpu_only)return 0;
+    constexpr int WM=512,WN=512,WK=4096;
+    std::vector<uint8_t> wa(WM*WK),wb(WN*WK);
+    for(auto& x:wa)x=a[rnd_index(a.size())];for(auto& x:wb)x=b[rnd_index(b.size())];
+    std::vector<uint32_t> wref(WM*WN);
+    for(int r=0;r<WM;++r)for(int c=0;c<WN;++c)wref[r*WN+c]=dot(wa.data()+size_t(r)*WK,wb.data()+size_t(c)*WK,WK);
+    std::printf("[WIDE_LONG] independently sampled fixture marginals M=%d N=%d K=%d (not a protocol job)\n",WM,WN,WK);
     int count=0;ck(cudaGetDeviceCount(&count));int tested=0;bool fail=false;
     for(int dev=0;dev<count;++dev){
         cudaDeviceProp p{};ck(cudaGetDeviceProperties(&p,dev));
         if(!((p.major==8&&p.minor==9)||(p.major==12&&p.minor==0)))continue;
         ++tested;ck(cudaSetDevice(dev));
         std::printf("[DEVICE] ordinal=%d name=%s sm=%d%d multiprocessors=%d\n",dev,p.name,p.major,p.minor,p.multiProcessorCount);
-        bool eligible[168];std::fill(eligible,eligible+168,true);
+        bool eligible[200];std::fill(eligible,eligible+200,true);
         auto stress=fast_suite(dev,p.major,sa,sb,sr,nullptr,nullptr,SM,SN,SK,"stress1024",false,eligible);
         auto long_stress=fast_suite(dev,p.major,ua,ub,ur,nullptr,nullptr,UM,UN,LK,"unique4096",false,eligible);
         if(!stress.ok||!long_stress.ok)fail=true;
@@ -1060,6 +1169,8 @@ int main(int argc,char** argv){
         // Measure independent K4096 separately; it has a distinct native baseline.
         auto independent_perf=fast_suite(dev,p.major,ia,ib,ir,nullptr,nullptr,IM,IN,IK,"independent4096_perf",true,eligible);
         if(!independent_perf.ok)fail=true;
+        auto wide_long=fast_suite(dev,p.major,wa,wb,wref,nullptr,nullptr,WM,WN,WK,"wide_independent4096",true,eligible,true);
+        if(!wide_long.ok)fail=true;
         if(!legacy)continue;
         Buffer<uint8_t> da(a.size()),db(b.size());Buffer<uint32_t> dc(M*N);
         ck(cudaMemcpy(da.p,a.data(),a.size(),cudaMemcpyHostToDevice));ck(cudaMemcpy(db.p,b.data(),b.size(),cudaMemcpyHostToDevice));
