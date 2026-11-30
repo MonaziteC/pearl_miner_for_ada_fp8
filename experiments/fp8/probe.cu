@@ -430,6 +430,7 @@ template<int S> __global__ void subgroup_u32_kernel(const uint8_t* a,const uint8
 #include "packed_exact.cuh"
 #include "plane_exact.cuh"
 #include "adaptive_exact.cuh"
+#include "factor_exact.cuh"
 
 // ---- BLAKE3 single-block keyed compression ----
 inline uint32_t rotr(uint32_t x, int n) { return ((x >> n) | (x << (32 - n))); }
@@ -502,7 +503,7 @@ static size_t compare(const std::vector<uint32_t>& got,const std::vector<uint32_
 
 // All 0.6 candidates are checked before timing; the FP16 integer-limb path
 // is a candidate rather than a proven hardware guarantee.
-struct FastResult { double best_exact=0,best_native=0,best_candidate_e2e=0; bool ok=true; };
+struct FastResult { double best_exact=0,best_native=0,best_candidate_e2e=0,best_kernel=0; bool ok=true; };
 static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,
     const std::vector<uint32_t>& ref,const std::vector<uint8_t>* key,const std::vector<uint8_t>* want,
     int m,int n,int k,const char* shape,bool bench,bool* eligible){
@@ -562,7 +563,18 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         adaptive_encode<<<(int(b.size())+127)/128,128>>>(db.p,adb.p,dpb.p,dmb.p,int(b.size()));
         ck(cudaGetLastError());
     };
-    adapt_prep();limb_prep();raw_launch();
+    Buffer<uint32_t> cma(a.size()/32),cmb(b.size()/32);
+    Buffer<uint16_t> fha(4*a.size()),fhb(4*b.size());
+    Buffer<int> tma((m/16)*ng),tmb((n/8)*ng);
+    auto factor_meta_prep=[&](){
+        factor_pack_kernel<<<(int(a.size())+255)/256,256>>>(da.p,dma.p,cma.p,fha.p,int(a.size()));
+        factor_pack_kernel<<<(int(b.size())+255)/256,256>>>(db.p,dmb.p,cmb.p,fhb.p,int(b.size()));
+        factor_tile_max<16><<<((m/16)*ng+127)/128,128>>>(dma.p,tma.p,m,ng);
+        factor_tile_max<8><<<((n/8)*ng+127)/128,128>>>(dmb.p,tmb.p,n,ng);
+        ck(cudaGetLastError());
+    };
+    auto factor_prep=[&](){adapt_prep();factor_meta_prep();};
+    factor_prep();limb_prep();raw_launch();
     ck(cudaMemset(rawbad.p,0,4));
     int total=m*n*ng,step=std::max(1,total/32768),checks=(total-1)/step+1;
     check_raw512_kernel<<<(checks+127)/128,128>>>(da.p,db.p,rawbuf.p,rawbad.p,m,n,k,checks,step);
@@ -575,10 +587,13 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         "PACK2_U16","PACK4_U16","PACK8_U16","PACK4_S16","PACK4_U32","PACK4_S32","PACK4_SHARED","PACK2_256","SIMD2","SIMD4","SIMD8","SIMD4_E2E",
         "PLANE2_PACK","PLANE4_PACK","PLANE8_PACK","PLANE2_ALIGN","PLANE4_ALIGN","PLANE4_SIGNED","PLANE4_ALIGN_E2E",
         "PLANE_FP16_FUSED","PLANE_FP16_FUSED_E2E","PLANE_INT8_FUSED","PLANE_FP16_STAGED","PLANE_FP16_STAGED_E2E",
-        "ADAPT6_BOUNDS","ADAPT_AUTO","ADAPT_AUTO_BOUNDS","ADAPT_AUTO_8W","ADAPT_AUTO_E2E","BOUND_INT8","BOUND_FP16","BOUND_FP16_E2E","BOUND_INT8_E2E"};
+        "ADAPT6_BOUNDS","ADAPT_AUTO","ADAPT_AUTO_BOUNDS","ADAPT_AUTO_8W","ADAPT_AUTO_E2E","BOUND_INT8","BOUND_FP16","BOUND_FP16_E2E","BOUND_INT8_E2E",
+        "ASYM_INT8","ASYM_INT8_WARP","ASYM_INT8_8W","ASYM_INT8_OLD_REPLAY","ASYM_INT8_E2E",
+        "FACT_HALF_SPLIT","FACT_HALF_AUTO","FACT_HALF_RELAX","FACT_HALF_8W","FACT_HALF_E2E","FACT_HALF_RELAX_E2E",
+        "FACT_DP4A6","FACT_DP4A_AUTO","FACT_DP4A_256","FACT_DP4A_E2E"};
     std::vector<uint32_t> got(ref.size());
     Timer timer;FastResult res;
-    for(int t=0;t<47;++t){
+    for(int t=0;t<62;++t){
         auto launch=[&](){
             switch(t){
                 case 0:native_kernel<<<(m/16)*(n/8),32>>>(da.p,db.p,out.p,m,n,k,k);break;
@@ -628,6 +643,21 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
                 case 44:bounded_half512_kernel<<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,ha.p,hb.p,dpa.p,dpb.p,dma.p,dmb.p,out.p,m,n,k,k);break;
                 case 45:adapt_prep();limb_prep();bounded_half512_kernel<<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,ha.p,hb.p,dpa.p,dpb.p,dma.p,dmb.p,out.p,m,n,k,k);break;
                 case 46:adapt_prep();bounded_int8_kernel<<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,a9.p,b9.p,dpa.p,dpb.p,dma.p,dmb.p,out.p,m,n,k,k);break;
+                case 47:asym_int8_kernel<4,false,false><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,ada.p,adb.p,dpa.p,dpb.p,cma.p,cmb.p,tma.p,tmb.p,out.p,m,n,k);break;
+                case 48:asym_int8_kernel<4,false,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,ada.p,adb.p,dpa.p,dpb.p,cma.p,cmb.p,tma.p,tmb.p,out.p,m,n,k);break;
+                case 49:asym_int8_kernel<8,false,false><<<((m/16)*(n/8)+7)/8,256>>>(da.p,db.p,ada.p,adb.p,dpa.p,dpb.p,cma.p,cmb.p,tma.p,tmb.p,out.p,m,n,k);break;
+                case 50:asym_int8_kernel<4,true,false><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,ada.p,adb.p,dpa.p,dpb.p,cma.p,cmb.p,tma.p,tmb.p,out.p,m,n,k);break;
+                case 51:factor_prep();asym_int8_kernel<4,false,false><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,ada.p,adb.p,dpa.p,dpb.p,cma.p,cmb.p,tma.p,tmb.p,out.p,m,n,k);break;
+                case 52:factor_half_kernel<4,0,false><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,fha.p,fhb.p,dpa.p,dpb.p,cma.p,cmb.p,tma.p,tmb.p,out.p,m,n,k);break;
+                case 53:factor_half_kernel<4,0,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,fha.p,fhb.p,dpa.p,dpb.p,cma.p,cmb.p,tma.p,tmb.p,out.p,m,n,k);break;
+                case 54:factor_half_kernel<4,1,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,fha.p,fhb.p,dpa.p,dpb.p,cma.p,cmb.p,tma.p,tmb.p,out.p,m,n,k);break;
+                case 55:factor_half_kernel<8,0,true><<<((m/16)*(n/8)+7)/8,256>>>(da.p,db.p,fha.p,fhb.p,dpa.p,dpb.p,cma.p,cmb.p,tma.p,tmb.p,out.p,m,n,k);break;
+                case 56:factor_prep();factor_half_kernel<4,0,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,fha.p,fhb.p,dpa.p,dpb.p,cma.p,cmb.p,tma.p,tmb.p,out.p,m,n,k);break;
+                case 57:factor_prep();factor_half_kernel<4,1,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,fha.p,fhb.p,dpa.p,dpb.p,cma.p,cmb.p,tma.p,tmb.p,out.p,m,n,k);break;
+                case 58:factor_dp4a_kernel<128,false><<<(m*n+127)/128,128>>>(da.p,db.p,ada.p,adb.p,dpa.p,dpb.p,cma.p,cmb.p,out.p,m,n,k);break;
+                case 59:factor_dp4a_kernel<128,true><<<(m*n+127)/128,128>>>(da.p,db.p,ada.p,adb.p,dpa.p,dpb.p,cma.p,cmb.p,out.p,m,n,k);break;
+                case 60:factor_dp4a_kernel<256,true><<<(m*n+255)/256,256>>>(da.p,db.p,ada.p,adb.p,dpa.p,dpb.p,cma.p,cmb.p,out.p,m,n,k);break;
+                case 61:factor_prep();factor_dp4a_kernel<128,true><<<(m*n+127)/128,128>>>(da.p,db.p,ada.p,adb.p,dpa.p,dpb.p,cma.p,cmb.p,out.p,m,n,k);break;
             }
             ck(cudaGetLastError());
         };
@@ -635,7 +665,7 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         size_t bad=compare(got,ref,names[t],dev,k,n);
         size_t tb=key&&want?tickets(got,*key,*want,m,n):0;
         bool exact=t>=2;
-        bool candidate=t==13||(t>=33&&t<=37&&t!=35)||t==44||t==45;
+        bool candidate=t==13||(t>=33&&t<=37&&t!=35)||t==44||t==45||(t>=52&&t<=57);
         bool required=(exact&&!candidate)||(!exact&&major==12);
         if(candidate&&t>=33&&rbad)eligible[t]=false;
         if(bad||tb){eligible[t]=false;if(required)res.ok=false;}
@@ -653,8 +683,9 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
             std::printf("[FAST_TIMING] device=%d shape=%s backend=%s reps=%d min_ms=%.6f median_ms=%.6f max_ms=%.6f\n",dev,shape,names[t],reps,ts[0],ts[1],ts[2]);
             if(!exact&&(!bad||major==8))res.best_native=std::max(res.best_native,speed);
             // The unproven FP16 hardware candidate is reported but excluded from the exact performance gate.
-            if(exact&&!candidate&&(t<22||t==25||t==32||t==42)&&eligible[t]&&!bad&&!tb)res.best_exact=std::max(res.best_exact,speed);
-            if((t==34||t==37||t==45)&&eligible[t]&&!bad&&!tb&&!rbad)res.best_candidate_e2e=std::max(res.best_candidate_e2e,speed);
+            if(exact&&!candidate&&(t<22||t==25||t==32||t==42||t==51||t==61)&&eligible[t]&&!bad&&!tb)res.best_exact=std::max(res.best_exact,speed);
+            if((t==34||t==37||t==45||t==56||t==57)&&eligible[t]&&!bad&&!tb&&!rbad)res.best_candidate_e2e=std::max(res.best_candidate_e2e,speed);
+            if(exact&&eligible[t]&&!bad&&!tb&&!candidate)res.best_kernel=std::max(res.best_kernel,speed);
         }
         std::printf("[FAST] device=%d shape=%s backend=%s M=%d N=%d K=%d match=%zu/%zu mismatch=%zu tickets_bad=%zu tickets_checked=%d TMAC_s=%.6f status=%s\n",
           dev,shape,names[t],m,n,k,got.size()-bad,got.size(),bad,tb,key&&want?80:0,speed,(bad||tb)?(required?"FAIL":"DIAGNOSTIC_MISMATCH"):(candidate?"CANDIDATE_PASS":"PASS"));
@@ -665,6 +696,7 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
           dev,shape,res.best_exact,res.best_native,ratio,ratio>=0.5?"MET":"NOT_MET");
     }
     if(bench&&res.best_native>0)std::printf("[CANDIDATE_TARGET] device=%d shape=%s FP16_E2E_TMAC_s=%.6f ratio=%.6f (not mandatory exact gate)\n",dev,shape,res.best_candidate_e2e,res.best_candidate_e2e/res.best_native);
+    if(bench&&res.best_native>0)std::printf("[KERNEL_TARGET] device=%d shape=%s best_exact_kernel_TMAC_s=%.6f ratio=%.6f (prep may be excluded)\n",dev,shape,res.best_kernel,res.best_kernel/res.best_native);
     return res;
 }
 
@@ -675,7 +707,7 @@ int main(int argc,char** argv){
     constexpr int M=160,N=256,K=1024;
     auto a=read(dir+"/a.bin",M*K),b=read(dir+"/b.bin",N*K),key=read(dir+"/jkey.bin",32),want=read(dir+"/tickets.bin",80*32);
     for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8 input");
-    std::printf("[VERSION] alpha=0.9 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
+    std::printf("[VERSION] alpha=0.9.1 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
     const int ks[]={32,128,1024}; std::vector<uint32_t> ref[3];
     for(int z=0;z<3;++z){
         int k=ks[z];ref[z].resize(M*N);auto t=std::chrono::steady_clock::now();
@@ -748,17 +780,31 @@ int main(int argc,char** argv){
     bool adapt_ok=adaptive_cpu_check(a,b,ref[2],M,N,K,"fixture1024");
     adapt_ok=adaptive_cpu_check(sa,sb,sr,SM,SN,SK,"stress1024")&&adapt_ok;
     adapt_ok=adaptive_cpu_check(ua,ub,ur,UM,UN,LK,"unique4096")&&adapt_ok;
-    if(!limb_ok||raw_bad||long_bad||packed_bad||packed_long_bad||qc.bad||qs.bad||ql.bad||!adapt_ok)return 4;if(cpu_only)return 0;
+    bool factor_ok=check_factor(a,b,ref[2],M,N,K,"fixture1024");
+    factor_ok=check_factor(sa,sb,sr,SM,SN,SK,"stress1024")&&factor_ok;
+    factor_ok=check_factor(ua,ub,ur,UM,UN,LK,"unique4096")&&factor_ok;
+    // Independently sample the empirical fixture byte distribution, no repeated
+    // rows, four times the K length. This is NOT a new protocol-generated job.
+    constexpr int IM=128,IN=256,IK=4096;
+    std::vector<uint8_t> ia(IM*IK),ib(IN*IK);
+    auto rnd_index=[&](size_t n){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return size_t(rng)%n;};
+    for(auto& x:ia)x=a[rnd_index(a.size())];for(auto& x:ib)x=b[rnd_index(b.size())];
+    std::vector<uint32_t> ir(IM*IN);
+    for(int r=0;r<IM;++r)for(int c=0;c<IN;++c)ir[r*IN+c]=dot(ia.data()+r*IK,ib.data()+c*IK,IK);
+    factor_ok=check_factor(ia,ib,ir,IM,IN,IK,"independent4096")&&factor_ok;
+    if(!limb_ok||raw_bad||long_bad||packed_bad||packed_long_bad||qc.bad||qs.bad||ql.bad||!adapt_ok||!factor_ok)return 4;if(cpu_only)return 0;
     int count=0;ck(cudaGetDeviceCount(&count));int tested=0;bool fail=false;
     for(int dev=0;dev<count;++dev){
         cudaDeviceProp p{};ck(cudaGetDeviceProperties(&p,dev));
         if(!((p.major==8&&p.minor==9)||(p.major==12&&p.minor==0)))continue;
         ++tested;ck(cudaSetDevice(dev));
         std::printf("[DEVICE] ordinal=%d name=%s sm=%d%d multiprocessors=%d\n",dev,p.name,p.major,p.minor,p.multiProcessorCount);
-        bool eligible[47];std::fill(eligible,eligible+47,true);
+        bool eligible[62];std::fill(eligible,eligible+62,true);
         auto stress=fast_suite(dev,p.major,sa,sb,sr,nullptr,nullptr,SM,SN,SK,"stress1024",false,eligible);
         auto long_stress=fast_suite(dev,p.major,ua,ub,ur,nullptr,nullptr,UM,UN,LK,"unique4096",false,eligible);
         if(!stress.ok||!long_stress.ok)fail=true;
+        auto independent=fast_suite(dev,p.major,ia,ib,ir,nullptr,nullptr,IM,IN,IK,"independent4096",false,eligible);
+        if(!independent.ok)fail=true;
         // Use compact prefix matrices, preserving row strides in all encodings.
         for(int z=0;z<3;++z){
             int k=ks[z];std::vector<uint8_t> pa(size_t(M)*k),pb(size_t(N)*k);
@@ -777,6 +823,9 @@ int main(int argc,char** argv){
         for(int c=0;c<FN;++c)std::memcpy(fb.data()+size_t(c)*K,b.data()+size_t(c%N)*K,K);
         auto large_fast=fast_suite(dev,p.major,fa,fb,fr,nullptr,nullptr,FM,FN,K,"scale16x",true,eligible);
         if(!large_fast.ok)fail=true;
+        // Measure independent K4096 separately; it has a distinct native baseline.
+        auto independent_perf=fast_suite(dev,p.major,ia,ib,ir,nullptr,nullptr,IM,IN,IK,"independent4096_perf",true,eligible);
+        if(!independent_perf.ok)fail=true;
         if(!legacy)continue;
         Buffer<uint8_t> da(a.size()),db(b.size());Buffer<uint32_t> dc(M*N);
         ck(cudaMemcpy(da.p,a.data(),a.size(),cudaMemcpyHostToDevice));ck(cudaMemcpy(db.p,b.data(),b.size(),cudaMemcpyHostToDevice));
