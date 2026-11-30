@@ -1366,56 +1366,56 @@ int main(int argc,char** argv){
     factor_ok=check_factor(ua,ub,ur,UM,UN,LK,"unique4096")&&factor_ok;
     // Independently sample the empirical fixture byte distribution, no repeated
     // rows, four times the K length. This is NOT a new protocol-generated job.
-    constexpr int IM=128,IN=256,IK=4096;
-    std::vector<uint8_t> ia(IM*IK),ib(IN*IK);
+    constexpr int IM=128,IND_N=256,IK=4096;
+    std::vector<uint8_t> ia(IM*IK),ib(IND_N*IK);
     auto rnd_index=[&](size_t n){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return size_t(rng)%n;};
     for(auto& x:ia)x=a[rnd_index(a.size())];for(auto& x:ib)x=b[rnd_index(b.size())];
-    std::vector<uint32_t> ir(IM*IN);
-    for(int r=0;r<IM;++r)for(int c=0;c<IN;++c)ir[r*IN+c]=dot(ia.data()+r*IK,ib.data()+c*IK,IK);
-    factor_ok=check_factor(ia,ib,ir,IM,IN,IK,"independent4096")&&factor_ok;
+    std::vector<uint32_t> ir(IM*IND_N);
+    for(int r=0;r<IM;++r)for(int c=0;c<IND_N;++c)ir[r*IND_N+c]=dot(ia.data()+r*IK,ib.data()+c*IK,IK);
+    factor_ok=check_factor(ia,ib,ir,IM,IND_N,IK,"independent4096")&&factor_ok;
     bool crt_ok=crt_cpu_gate(a,b,ref[2],M,N,K,"fixture1024");
     crt_ok=crt_cpu_gate(sa,sb,sr,SM,SN,SK,"stress1024")&&crt_ok;
     crt_ok=crt_cpu_gate(ua,ub,ur,UM,UN,LK,"unique4096")&&crt_ok;
-    crt_ok=crt_cpu_gate(ia,ib,ir,IM,IN,IK,"independent4096")&&crt_ok;
+    crt_ok=crt_cpu_gate(ia,ib,ir,IM,IND_N,IK,"independent4096")&&crt_ok;
     bool sparse_ok=sparse_cpu_gate(a,b,ref[2],M,N,K,"fixture1024");
     sparse_ok=sparse_cpu_gate(sa,sb,sr,SM,SN,SK,"stress1024")&&sparse_ok;
     sparse_ok=sparse_cpu_gate(ua,ub,ur,UM,UN,LK,"unique4096")&&sparse_ok;
-    sparse_ok=sparse_cpu_gate(ia,ib,ir,IM,IN,IK,"independent4096")&&sparse_ok;
+    sparse_ok=sparse_cpu_gate(ia,ib,ir,IM,IND_N,IK,"independent4096")&&sparse_ok;
     bool adj_ok=adjacent_cpu_gate(a,b,ref[2],M,N,K,"fixture1024");
     adj_ok=adjacent_cpu_gate(sa,sb,sr,SM,SN,SK,"stress1024")&&adj_ok;
     adj_ok=adjacent_cpu_gate(ua,ub,ur,UM,UN,LK,"unique4096")&&adj_ok;
-    adj_ok=adjacent_cpu_gate(ia,ib,ir,IM,IN,IK,"independent4096")&&adj_ok;
+    adj_ok=adjacent_cpu_gate(ia,ib,ir,IM,IND_N,IK,"independent4096")&&adj_ok;
     bool fuse_ok=fused_cpu_gate(a,b,ref[2],M,N,K,"fixture1024");
     fuse_ok=fused_cpu_gate(sa,sb,sr,SM,SN,SK,"stress1024")&&fuse_ok;
     fuse_ok=fused_cpu_gate(ua,ub,ur,UM,UN,LK,"unique4096")&&fuse_ok;
-    fuse_ok=fused_cpu_gate(ia,ib,ir,IM,IN,IK,"independent4096")&&fuse_ok;
+    fuse_ok=fused_cpu_gate(ia,ib,ir,IM,IND_N,IK,"independent4096")&&fuse_ok;
     bool replay_ok=replay13_cpu_gate(a,b,ref[2],M,N,K,"fixture1024");
     replay_ok=replay13_cpu_gate(sa,sb,sr,SM,SN,SK,"stress1024")&&replay_ok;
     replay_ok=replay13_cpu_gate(ua,ub,ur,UM,UN,LK,"unique4096")&&replay_ok;
-    replay_ok=replay13_cpu_gate(ia,ib,ir,IM,IN,IK,"independent4096")&&replay_ok;
+    replay_ok=replay13_cpu_gate(ia,ib,ir,IM,IND_N,IK,"independent4096")&&replay_ok;
     auto toom64=toom_table14<64>(),toom80=toom_table14<80>();
     bool toom_ok=toom_cpu_gate14<64>(toom64)&&toom_cpu_gate14<80>(toom80);
     auto toom128=toom_table14<128>();toom_ok=toom_cpu_gate14<128>(toom128)&&toom_ok;
     bool bound_ok=bound15_gate(a,b,ref[2],M,N,K,"fixture1024");
     bound_ok=bound15_gate(sa,sb,sr,SM,SN,SK,"stress1024")&&bound_ok;
     bound_ok=bound15_gate(ua,ub,ur,UM,UN,LK,"unique4096")&&bound_ok;
-    bound_ok=bound15_gate(ia,ib,ir,IM,IN,IK,"independent4096")&&bound_ok;
+    bound_ok=bound15_gate(ia,ib,ir,IM,IND_N,IK,"independent4096")&&bound_ok;
         bool pair_ok=true;
     auto pt1024=pair_table16<1024>();
     pair_ok=pair16_gate<1024>(pt1024,a,b,ref[2],M,N,K,"fixture1024")&&pair_ok;
     pair_ok=pair16_gate<1024>(pt1024,sa,sb,sr,SM,SN,SK,"stress1024")&&pair_ok;
     pair_ok=pair16_gate<1024>(pt1024,ua,ub,ur,UM,UN,LK,"unique4096")&&pair_ok;
-    pair_ok=pair16_gate<1024>(pt1024,ia,ib,ir,IM,IN,IK,"independent4096")&&pair_ok;
+    pair_ok=pair16_gate<1024>(pt1024,ia,ib,ir,IM,IND_N,IK,"independent4096")&&pair_ok;
     auto pt2048=pair_table16<2048>();
     pair_ok=pair16_gate<2048>(pt2048,a,b,ref[2],M,N,K,"fixture1024")&&pair_ok;
     pair_ok=pair16_gate<2048>(pt2048,sa,sb,sr,SM,SN,SK,"stress1024")&&pair_ok;
     pair_ok=pair16_gate<2048>(pt2048,ua,ub,ur,UM,UN,LK,"unique4096")&&pair_ok;
-    pair_ok=pair16_gate<2048>(pt2048,ia,ib,ir,IM,IN,IK,"independent4096")&&pair_ok;
+    pair_ok=pair16_gate<2048>(pt2048,ia,ib,ir,IM,IND_N,IK,"independent4096")&&pair_ok;
     auto pt4096=pair_table16<4096>();
     pair_ok=pair16_gate<4096>(pt4096,a,b,ref[2],M,N,K,"fixture1024")&&pair_ok;
     pair_ok=pair16_gate<4096>(pt4096,sa,sb,sr,SM,SN,SK,"stress1024")&&pair_ok;
     pair_ok=pair16_gate<4096>(pt4096,ua,ub,ur,UM,UN,LK,"unique4096")&&pair_ok;
-    pair_ok=pair16_gate<4096>(pt4096,ia,ib,ir,IM,IN,IK,"independent4096")&&pair_ok;
+    pair_ok=pair16_gate<4096>(pt4096,ia,ib,ir,IM,IND_N,IK,"independent4096")&&pair_ok;
 if(!limb_ok||raw_bad||long_bad||packed_bad||packed_long_bad||qc.bad||qs.bad||ql.bad||!adapt_ok||!factor_ok||!crt_ok||!sparse_ok||!adj_ok||!fuse_ok||!replay_ok||!toom_ok||!bound_ok||!pair_ok)return 4;if(cpu_only)return 0;
     constexpr int WM=512,WN=512,WK=4096;
     std::vector<uint8_t> wa(WM*WK),wb(WN*WK);
@@ -1434,7 +1434,7 @@ if(!limb_ok||raw_bad||long_bad||packed_bad||packed_long_bad||qc.bad||qs.bad||ql.
             bool ok=native_cross16(dev,a,b,ref[2],M,N,K,"fixture1024",&key,&want);
             ok=native_cross16(dev,sa,sb,sr,SM,SN,SK,"stress1024")&&ok;
             ok=native_cross16(dev,ua,ub,ur,UM,UN,LK,"unique4096")&&ok;
-            ok=native_cross16(dev,ia,ib,ir,IM,IN,IK,"independent4096")&&ok;
+            ok=native_cross16(dev,ia,ib,ir,IM,IND_N,IK,"independent4096")&&ok;
             if(!ok)fail=true;
             continue;
         }
@@ -1443,7 +1443,7 @@ if(!limb_ok||raw_bad||long_bad||packed_bad||packed_long_bad||qc.bad||qs.bad||ql.
         auto stress=fast_suite(dev,p.major,sa,sb,sr,nullptr,nullptr,SM,SN,SK,"stress1024",false,eligible);
         auto long_stress=fast_suite(dev,p.major,ua,ub,ur,nullptr,nullptr,UM,UN,LK,"unique4096",false,eligible);
         if(!stress.ok||!long_stress.ok)fail=true;
-        auto independent=fast_suite(dev,p.major,ia,ib,ir,nullptr,nullptr,IM,IN,IK,"independent4096",false,eligible);
+        auto independent=fast_suite(dev,p.major,ia,ib,ir,nullptr,nullptr,IM,IND_N,IK,"independent4096",false,eligible);
         if(!independent.ok)fail=true;
         // Use compact prefix matrices, preserving row strides in all encodings.
         for(int z=0;z<3;++z){
@@ -1464,7 +1464,7 @@ if(!limb_ok||raw_bad||long_bad||packed_bad||packed_long_bad||qc.bad||qs.bad||ql.
         auto large_fast=fast_suite(dev,p.major,fa,fb,fr,nullptr,nullptr,FM,FN,K,"scale16x",true,eligible);
         if(!large_fast.ok)fail=true;
         // Measure independent K4096 separately; it has a distinct native baseline.
-        auto independent_perf=fast_suite(dev,p.major,ia,ib,ir,nullptr,nullptr,IM,IN,IK,"independent4096_perf",true,eligible);
+        auto independent_perf=fast_suite(dev,p.major,ia,ib,ir,nullptr,nullptr,IM,IND_N,IK,"independent4096_perf",true,eligible);
         if(!independent_perf.ok)fail=true;
         auto wide_long=fast_suite(dev,p.major,wa,wb,wref,nullptr,nullptr,WM,WN,WK,"wide_independent4096",true,eligible,true);
         if(!wide_long.ok)fail=true;
