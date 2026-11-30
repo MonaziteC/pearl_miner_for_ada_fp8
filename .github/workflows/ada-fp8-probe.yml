@@ -6,6 +6,7 @@ on:
       - 'experiments/fp8/**'
       - '.github/workflows/ada-fp8-probe.yml'
       - 'testdata/fp8/**'
+      - '.gitattributes'
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,7 +15,19 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
+      - name: Disable Git line-ending conversion
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+      - name: Check fixture bytes against Git objects
+        shell: pwsh
+        run: |
+          foreach ($f in @("a.bin","b.bin","jkey.bin","tickets.bin")) {
+            $path = "testdata/fp8/$f"
+            $expected = git rev-parse "HEAD:$path"
+            $actual = git hash-object --no-filters $path
+            Write-Host "$path length=$((Get-Item $path).Length) expected=$expected actual=$actual"
+            if ($actual -ne $expected) { throw "Fixture bytes changed: $path" }
+          }
       - uses: Jimver/cuda-toolkit@v0.2.36
         with:
           cuda: '12.8.1'
@@ -40,6 +53,6 @@ jobs:
           Pop-Location
       - uses: actions/upload-artifact@v4
         with:
-          name: fp8-probe-windows-alpha01
+          name: fp8-probe-windows-alpha011
           path: dist/
           if-no-files-found: error

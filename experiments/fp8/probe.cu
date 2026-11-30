@@ -118,7 +118,7 @@ inline void blake3_keyed64(const uint32_t *key, uint32_t *m, uint32_t *out) {
 static std::vector<uint8_t> read(const std::string& path,size_t expected){
     std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("cannot open "+path);
     std::vector<uint8_t> v(expected);f.read(reinterpret_cast<char*>(v.data()),expected);
-    if(size_t(f.gcount())!=expected||f.peek()!=EOF)throw std::runtime_error("incorrect fixture length "+path);
+    if(size_t(f.gcount())!=expected||f.peek()!=EOF)throw std::runtime_error("incorrect fixture length "+path+" expected="+std::to_string(expected)+" read="+std::to_string(f.gcount()));
     return v;
 }
 static uint32_t le(const uint8_t* p){
@@ -160,7 +160,7 @@ int main(int argc,char** argv){
     constexpr int M=160,N=256,K=1024;
     auto a=read(dir+"/a.bin",M*K),b=read(dir+"/b.bin",N*K),key=read(dir+"/jkey.bin",32),want=read(dir+"/tickets.bin",80*32);
     for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8 input");
-    std::printf("[VERSION] alpha=0.1 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
+    std::printf("[VERSION] alpha=0.1.1 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
     const int ks[]={32,128,1024}; std::vector<uint32_t> ref[3];
     for(int z=0;z<3;++z){
         int k=ks[z];ref[z].resize(M*N);auto t=std::chrono::steady_clock::now();
