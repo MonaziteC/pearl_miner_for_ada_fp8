@@ -84,7 +84,7 @@ jobs:
           Remove-Item dist/logs -Recurse -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V4-Test-017-Windows-OneClick
+          name: Pearl-V4-Test-018-Windows-OneClick
           path: dist/
           if-no-files-found: error
   verifier-windows:
