@@ -701,8 +701,8 @@ template<int R,int C,int SPLIT,int M> __global__ void ada_sparse29(
                 }
             }else{
                 auto ap=reinterpret_cast<const uint16_t*>(&enc[wr*16+g][0]),bp=reinterpret_cast<const uint16_t*>(&enc[AR+wc*32+cj+g][0]);
-                auto a0=adj_a16(ap+2*t,32),b0=adj_b16(bp+2*t);
-                auto a1=adj_a16(ap+16+2*t,32),b1=adj_b16(bp+16+2*t);
+                auto a0=adj_a16(ap+2*t,32);auto b0=adj_b16(bp+2*t);
+                auto a1=adj_a16(ap+16+2*t,32);auto b1=adj_b16(bp+16+2*t);
                 float f[4]={},f2[4]={};adj_mma16(a0,b0,f);
                 // WIDTH9: 32*511^2 <2^24, so chained sum is exact.
                 // WIDTH10: 16*1023^2 <2^24; two independent halves.
