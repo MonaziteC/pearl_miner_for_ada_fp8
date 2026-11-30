@@ -74,3 +74,11 @@ pub fn ada_scan_digest(header:&IncompleteBlockHeader,proof:&PlainProofV4)->Resul
 pub fn ada_scan_keys(header:&IncompleteBlockHeader,parent:&crate::v4::api::primitives::BlockHeader)->([u8;32],[u8;32]){
     (crate::v4::api::transcript::key_a(header),crate::v4::api::transcript::key_b(parent))
 }
+
+pub fn ada_scan_share_bound(bits:u32,h:u32,w:u32,k:u32)->[u8;32]{
+    use primitive_types::U256;
+    use crate::v4::api::proof_utils::nbits_to_difficulty;
+    let t=nbits_to_difficulty(bits);let adj=h*w*k;
+    let b=if t>U256::MAX/adj{U256::MAX}else{t*adj};
+    let mut v=[0u8;32];b.to_little_endian(&mut v);v
+}

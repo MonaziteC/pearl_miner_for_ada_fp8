@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <commdlg.h>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -79,6 +80,18 @@ static void telemetry(Log& log,const char* phase){
     catch(const std::exception& e){log.line(std::string("[TELEMETRY] unavailable: ")+e.what());}
 }
 
+
+static fs::path node_config23(const fs::path& root){
+    for(const auto& path: {root/L"regtest.conf",root.parent_path()/L"Pearl-Regtest"/L"regtest.conf",fs::path(L"D:\\Pearl-Regtest\\regtest.conf"),fs::path(L"C:\\Pearl-Regtest\\regtest.conf")})
+        if(fs::is_regular_file(path))return fs::absolute(path);
+    wchar_t path[32768]=L"regtest.conf";OPENFILENAMEW of{};of.lStructSize=sizeof(of);of.hwndOwner=GetConsoleWindow();
+    of.lpstrFilter=L"Regtest configuration\0regtest.conf\0Config files\0*.conf\0All files\0*.*\0";
+    of.lpstrFile=path;of.nMaxFile=32768;of.lpstrTitle=L"Select regtest.conf beside your running Pearl node";
+    of.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+    if(!GetOpenFileNameW(&of))throw std::runtime_error("Regtest configuration not selected.");
+    return fs::path(path);
+}
+
 static int execute(bool selftest){
     wchar_t module[32768];DWORD n=GetModuleFileNameW(nullptr,module,DWORD(sizeof(module)/sizeof(*module)));
     if(!n||n>=sizeof(module)/sizeof(*module))fail("GetModuleFileName");
@@ -94,7 +107,7 @@ static int execute(bool selftest){
     Log log(logfile);
     bool ok=false;
     try{
-        log.line("Pearl V4 Miner Scan 0.22 - one-click edition");
+        log.line("Pearl V4 Local Miner 0.23 - one-click edition");
         log.line("[RUN] "+std::string(stamp));
         log.line("[LOG] "+logfile.generic_string());
         if(!fs::is_regular_file("fp8-engine.exe")||!fs::is_regular_file("v4-official.exe")||
@@ -104,27 +117,12 @@ static int execute(bool selftest){
             log.line("[STAGE] CPU package self-test (no GPU required)");
             ok=run(log,root/L"fp8-engine.exe",{L"--scan-cpu",L"scan_job"})==0;
         }else{
-            log.line("[STAGE 1/2] Shared V4 job: Ada fused mining scan and original native f780");
-            // Fresh output directory prevents stale GPU results from being verified.
+            auto cfg=node_config23(root);
+            log.line("[STAGE] Start local TCP pool and both GPU workers, using live Regtest node.");
             telemetry(log,"BEFORE_GPU");
-            DWORD gpu=run(log,root/L"fp8-engine.exe",{L"--scan",L"scan_job",folder.generic_wstring()});
+            DWORD status=run(log,root/L"v4-official.exe",{L"local-run",cfg.wstring(),folder.generic_wstring(),(root/L"fp8-engine.exe").wstring()});
             telemetry(log,"AFTER_GPU");
-            log.line("[STAGE 2/2] Construct and verify actual shared-job Merkle proofs for GPU hits");
-            std::vector<fs::path> results;
-            for(const auto& e:fs::directory_iterator(folder)){
-                if(!e.is_regular_file())continue;
-                std::string s=e.path().filename().string();
-                if(s.size()>8&&s.rfind("gpu-",0)==0&&s.substr(s.size()-4)==".bin"&&
-                   std::all_of(s.begin()+4,s.end()-4,[](char c){return c>='0'&&c<='9';}))results.push_back(e.path());
-            }
-            std::sort(results.begin(),results.end());
-            ok=gpu==0&&!results.empty();
-            for(const auto& r:results){
-                log.line("[VERIFY] "+r.generic_string());
-                if(run(log,root/L"v4-official.exe",{L"scan-verify",L"scan_job",r.generic_wstring()})!=0)ok=false;
-            }
-            log.line("[VERIFIED_GPU_FILES] "+std::to_string(results.size()));
-            if(results.empty())log.line("[ERROR] No fresh successful GPU result files.");
+            ok=status==0;
         }
     }catch(const std::exception& e){log.line(std::string("[ERROR] ")+e.what());ok=false;}
     log.line(std::string("[FINAL] ")+(ok?"PASS":"FAIL"));

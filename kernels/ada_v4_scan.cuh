@@ -190,7 +190,7 @@ __global__ void ada_scan22(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
         }
 }
 
-static int production_scan21(const std::string& dir,bool cpu,const std::string& results){
+static int production_scan21(const std::string& dir,bool cpu,const std::string& results,int selected=-1,const std::string& mode="AUTO"){
     auto params=read(dir+"/params.bin",84);
     if(std::memcmp(params.data(),"PRLSCN01",8))throw std::runtime_error("bad production bundle");
     int m=int(le(params.data()+8)),n=int(le(params.data()+12)),k=int(le(params.data()+16));
@@ -207,11 +207,12 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
     int bad=0;for(int i=0;i<16;++i){auto z=samples.data()+36*i;uint32_t d[8];reference(le(z),d);for(int j=0;j<8;++j)bad+=d[j]!=le(z+4+4*j);}
     std::printf("[SCAN_CPU_GATE] M=%d N=%d K=%d tiles=%d samples=16 word_bad=%d %s\n",m,n,k,tiles,bad,bad?"FAIL":"PASS");
     if(bad)return 4;if(cpu)return 0;
-    int dc=0,tested=0;ck(cudaGetDeviceCount(&dc));bool fail=false;
+    int dc=0,tested=0;ck(cudaGetDeviceCount(&dc));bool fail=false;bool single=selected>=0&&mode!="AUTO";
     std::vector<uint32_t> cross;
     auto lut=toom_table14<64>(),lut80=toom_table14<80>();
     auto pk64=v4_pack18(lut),pk80=v4_pack18(lut80);
     for(int dev=0;dev<dc;++dev){
+        if(selected>=0&&dev!=selected)continue;
         cudaDeviceProp prop{};ck(cudaGetDeviceProperties(&prop,dev));
         bool native=prop.major==12&&prop.minor==0;
         if(!native&&!(prop.major==8&&prop.minor==9))continue;
@@ -234,8 +235,10 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
             std::sort(times,times+3);return times[1];
         };
         auto test=[&](const char* name,auto&& prep,auto&& scan,bool fused=false){
+            if(single&&mode!=name)return;
             auto run=[&](bool validation){ck(cudaMemsetAsync(count.p,0,4));scan(validation?dig.p:nullptr);ck(cudaGetLastError());};
-            prep();run(true);ck(cudaDeviceSynchronize());
+            ck(cudaEventRecord(timer.a));prep();run(true);ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));
+            float once=0;ck(cudaEventElapsedTime(&once,timer.a,timer.b));
             ck(cudaMemcpy(got.data(),dig.p,got.size()*4,cudaMemcpyDeviceToHost));
             uint32_t c=0;ck(cudaMemcpy(&c,count.p,4,cudaMemcpyDeviceToHost));
             if(c>uint32_t(tiles))throw std::runtime_error("hit overflow");
@@ -250,13 +253,14 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
             if(!cross.empty()&&got!=cross)++errors;
             std::printf("[SCAN_GATE] device=%d backend=%s digest_samples=16 all_tiles=%d hits=%u mismatch=%d %s\n",dev,name,tiles,c,errors,errors?"FAIL":"PASS");
             if(errors){fail=true;return;}
-            float ep=fused?0.0f:measure(prep),gp=measure([&](){run(false);}),full=measure([&](){prep();run(false);});
+            float ep=0,gp=0,full=once;
+            if(!single){ep=fused?0.0f:measure(prep);gp=measure([&](){run(false);});full=measure([&](){prep();run(false);});}
             // Re-read production-mode hits to ensure digest-disabled scan has same decisions.
             uint32_t c2=0;ck(cudaMemcpy(&c2,count.p,4,cudaMemcpyDeviceToHost));
             if(c2!=c){fail=true;return;}
             std::vector<uint32_t> hh2(c2);if(c2)ck(cudaMemcpy(hh2.data(),hits.p,4*c2,cudaMemcpyDeviceToHost));std::sort(hh2.begin(),hh2.end());
             if(hh2!=hh){fail=true;return;}
-            std::printf("[SCAN_STAGE] device=%d backend=%s M=%d N=%d K=%d pack_ms=%.6f scan_ms=%.6f full_ms=%.6f scan_TMAC_s=%.6f full_TMAC_s=%.6f tiles_s=%.3f fused=%d\n",dev,name,m,n,k,ep,gp,full,double(m)*n*k/(gp*1e9),double(m)*n*k/(full*1e9),1000.0*tiles/full,int(fused));
+            std::printf("[SCAN_STAGE] device=%d backend=%s M=%d N=%d K=%d pack_ms=%.6f scan_ms=%.6f full_ms=%.6f scan_TMAC_s=%.6f full_TMAC_s=%.6f tiles_s=%.3f fused=%d\n",dev,name,m,n,k,ep,gp,full,gp>0?double(m)*n*k/(gp*1e9):0.0,double(m)*n*k/(full*1e9),1000.0*tiles/full,int(fused));
             if(full<best){best=full;bestname=name;bestdig=got;besthits=hh;}
         };
         if(native){
@@ -301,6 +305,7 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
 
         }
         if(bestdig.empty()){fail=true;continue;}
+        if(selected>=0){std::ofstream stats(results+"/worker-stats.txt");stats.precision(10);stats<<bestname<<" "<<best<<"\n";if(!stats)throw std::runtime_error("write worker stats failed");}
         if(cross.empty())cross=bestdig;
         std::string file=results+"/gpu-"+std::to_string(dev)+".bin";std::ofstream o(file,std::ios::binary);
         auto put=[&](uint32_t v){char q[4];for(int j=0;j<4;++j)q[j]=char(v>>(8*j));o.write(q,4);};

@@ -1107,6 +1107,8 @@ int main(int argc,char** argv){
  std::setvbuf(stdout,nullptr,_IONBF,0);std::setvbuf(stderr,nullptr,_IONBF,0);
  try{
 #ifdef PEARL_SCAN21
+    if(argc==2&&std::string(argv[1])=="--list-gpus"){int dc=0;ck(cudaGetDeviceCount(&dc));for(int i=0;i<dc;++i){cudaDeviceProp d{};ck(cudaGetDeviceProperties(&d,i));if((d.major==8&&d.minor==9)||(d.major==12&&d.minor==0))std::printf("GPU23 ordinal=%d name=%s sm=%d%d\n",i,d.name,d.major,d.minor);}return 0;}
+    if(argc==6&&std::string(argv[1])=="--scan-worker")return production_scan21(argv[2],false,argv[3],std::stoi(argv[4]),argv[5]);
     if(argc==4&&std::string(argv[1])=="--scan")return production_scan21(argv[2],false,argv[3]);
     if(argc==3&&std::string(argv[1])=="--scan-cpu")return production_scan21(argv[2],true,"");
 #endif

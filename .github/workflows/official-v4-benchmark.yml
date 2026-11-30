@@ -1,4 +1,4 @@
-name: Pearl V4 production-shaped miner scan
+name: Pearl V4 local miner V23
 on:
   push:
     branches: [main]
@@ -71,10 +71,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./dist/fp8-engine.exe --scan-cpu dist/scan_job
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cl /nologo /O2 /MT /EHsc /std:c++17 /DUNICODE /D_UNICODE experiments/v4bridge/launcher.cpp /Fe:dist/Pearl-V4-Test.exe
+          cl /nologo /O2 /MT /EHsc /std:c++17 /DUNICODE /D_UNICODE experiments/v4bridge/launcher.cpp /Fe:dist/Pearl-V4-Test.exe /link comdlg32.lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item dist/v4-official-linux -ErrorAction SilentlyContinue
-          Copy-Item experiments/v4bridge/SCAN21.md dist/README.txt
+          Copy-Item experiments/v4bridge/LOCAL23.md dist/README.txt
       - name: Smoke-test packaged double-click launcher
         shell: pwsh
         run: |
@@ -88,7 +88,7 @@ jobs:
           Remove-Item dist/logs -Recurse -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V4-Miner-Scan-022-Windows-OneClick
+          name: Pearl-V4-Local-Miner-023-Windows-OneClick
           path: dist/
           if-no-files-found: error
   verifier-windows:
