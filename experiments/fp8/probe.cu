@@ -431,6 +431,7 @@ template<int S> __global__ void subgroup_u32_kernel(const uint8_t* a,const uint8
 #include "plane_exact.cuh"
 #include "adaptive_exact.cuh"
 #include "factor_exact.cuh"
+#include "crt_exact.cuh"
 
 // ---- BLAKE3 single-block keyed compression ----
 inline uint32_t rotr(uint32_t x, int n) { return ((x >> n) | (x << (32 - n))); }
@@ -503,7 +504,7 @@ static size_t compare(const std::vector<uint32_t>& got,const std::vector<uint32_
 
 // All 0.6 candidates are checked before timing; the FP16 integer-limb path
 // is a candidate rather than a proven hardware guarantee.
-struct FastResult { double best_exact=0,best_native=0,best_candidate_e2e=0,best_kernel=0; bool ok=true; };
+struct FastResult { double best_exact=0,best_native=0,best_candidate_e2e=0,best_kernel=0,best_crt_candidate=0; bool ok=true; };
 static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,
     const std::vector<uint32_t>& ref,const std::vector<uint8_t>* key,const std::vector<uint8_t>* want,
     int m,int n,int k,const char* shape,bool bench,bool* eligible){
@@ -574,6 +575,18 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         ck(cudaGetLastError());
     };
     auto factor_prep=[&](){adapt_prep();factor_meta_prep();};
+    Buffer<uint8_t> cra(a.size()*6),crb(b.size()*6);
+    Buffer<uint16_t> cha(a.size()),chb(b.size());
+    Buffer<int> crma(a.size()/32),crmb(b.size()/32),crta((m/16)*ng),crtb((n/8)*ng);
+    Buffer<unsigned long long> crstats(3);
+    auto crt_prep=[&](){
+        crt_encode<<<(int(a.size())+127)/128,128>>>(da.p,cra.p,cha.p,dpa.p,crma.p,int(a.size()));
+        crt_encode<<<(int(b.size())+127)/128,128>>>(db.p,crb.p,chb.p,dpb.p,crmb.p,int(b.size()));
+        crt_tile_max<16><<<((m/16)*ng+127)/128,128>>>(crma.p,crta.p,m,ng);
+        crt_tile_max<8><<<((n/8)*ng+127)/128,128>>>(crmb.p,crtb.p,n,ng);
+        ck(cudaGetLastError());
+    };
+    crt_prep();
     factor_prep();limb_prep();raw_launch();
     ck(cudaMemset(rawbad.p,0,4));
     int total=m*n*ng,step=std::max(1,total/32768),checks=(total-1)/step+1;
@@ -590,10 +603,12 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         "ADAPT6_BOUNDS","ADAPT_AUTO","ADAPT_AUTO_BOUNDS","ADAPT_AUTO_8W","ADAPT_AUTO_E2E","BOUND_INT8","BOUND_FP16","BOUND_FP16_E2E","BOUND_INT8_E2E",
         "ASYM_INT8","ASYM_INT8_WARP","ASYM_INT8_8W","ASYM_INT8_OLD_REPLAY","ASYM_INT8_E2E",
         "FACT_HALF_SPLIT","FACT_HALF_AUTO","FACT_HALF_RELAX","FACT_HALF_8W","FACT_HALF_E2E","FACT_HALF_RELAX_E2E",
-        "FACT_DP4A6","FACT_DP4A_AUTO","FACT_DP4A_256","FACT_DP4A_E2E"};
+        "FACT_DP4A6","FACT_DP4A_AUTO","FACT_DP4A_256","FACT_DP4A_E2E",
+        "CRT6","CRT_ADAPT","CRT_ADAPT_8W","CRT_ADAPT_E2E","CRT_FP16_MOD2","CRT_FP16_MOD3","CRT_FP16_MOD3_E2E","CRT_NATIVE_FP8_MOD4","CRT_NATIVE_FP8_MOD4_E2E"};
     std::vector<uint32_t> got(ref.size());
     Timer timer;FastResult res;
-    for(int t=0;t<62;++t){
+    for(int t=0;t<71;++t){
+        unsigned long long* check_ptr=nullptr;
         auto launch=[&](){
             switch(t){
                 case 0:native_kernel<<<(m/16)*(n/8),32>>>(da.p,db.p,out.p,m,n,k,k);break;
@@ -658,17 +673,32 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
                 case 59:factor_dp4a_kernel<128,true><<<(m*n+127)/128,128>>>(da.p,db.p,ada.p,adb.p,dpa.p,dpb.p,cma.p,cmb.p,out.p,m,n,k);break;
                 case 60:factor_dp4a_kernel<256,true><<<(m*n+255)/256,256>>>(da.p,db.p,ada.p,adb.p,dpa.p,dpb.p,cma.p,cmb.p,out.p,m,n,k);break;
                 case 61:factor_prep();factor_dp4a_kernel<128,true><<<(m*n+127)/128,128>>>(da.p,db.p,ada.p,adb.p,dpa.p,dpb.p,cma.p,cmb.p,out.p,m,n,k);break;
+                case 62:crt_kernel<4,0><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
+                case 63:crt_kernel<4,1><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
+                case 64:crt_kernel<8,1><<<((m/16)*(n/8)+7)/8,256>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
+                case 65:crt_prep();crt_kernel<4,1><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
+                case 66:crt_kernel<4,2><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
+                case 67:crt_kernel<4,3><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
+                case 68:crt_prep();crt_kernel<4,3><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
+                case 69:crt_kernel<4,4><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
+                case 70:crt_prep();crt_kernel<4,4><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
             }
             ck(cudaGetLastError());
         };
+        unsigned long long cr[3]={};
+        if(t>=62){ck(cudaMemset(crstats.p,0,3*sizeof(unsigned long long)));check_ptr=crstats.p;}
         launch();ck(cudaDeviceSynchronize());ck(cudaMemcpy(got.data(),out.p,got.size()*4,cudaMemcpyDeviceToHost));
+        if(t>=62){
+            ck(cudaMemcpy(cr,crstats.p,sizeof(cr),cudaMemcpyDeviceToHost));check_ptr=nullptr;
+            std::printf("[CRT_RAW_GATE] device=%d shape=%s backend=%s checked=%llu mismatch=%llu max_est_error=%llu status=%s\n",dev,shape,names[t],cr[1],cr[0],cr[2],cr[0]?"FAIL":"PASS");
+        }
         size_t bad=compare(got,ref,names[t],dev,k,n);
         size_t tb=key&&want?tickets(got,*key,*want,m,n):0;
         bool exact=t>=2;
-        bool candidate=t==13||(t>=33&&t<=37&&t!=35)||t==44||t==45||(t>=52&&t<=57);
+        bool candidate=t==13||(t>=33&&t<=37&&t!=35)||t==44||t==45||(t>=52&&t<=57)||t>=66;
         bool required=(exact&&!candidate)||(!exact&&major==12);
         if(candidate&&t>=33&&rbad)eligible[t]=false;
-        if(bad||tb){eligible[t]=false;if(required)res.ok=false;}
+        if(bad||tb||cr[0]){eligible[t]=false;if(required)res.ok=false;}
         double speed=0;
         if(bench){
             auto timed=[&](int reps){
@@ -683,12 +713,13 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
             std::printf("[FAST_TIMING] device=%d shape=%s backend=%s reps=%d min_ms=%.6f median_ms=%.6f max_ms=%.6f\n",dev,shape,names[t],reps,ts[0],ts[1],ts[2]);
             if(!exact&&(!bad||major==8))res.best_native=std::max(res.best_native,speed);
             // The unproven FP16 hardware candidate is reported but excluded from the exact performance gate.
-            if(exact&&!candidate&&(t<22||t==25||t==32||t==42||t==51||t==61)&&eligible[t]&&!bad&&!tb)res.best_exact=std::max(res.best_exact,speed);
+            if(exact&&!candidate&&(t<22||t==25||t==32||t==42||t==51||t==61||t==65)&&eligible[t]&&!bad&&!tb)res.best_exact=std::max(res.best_exact,speed);
             if((t==34||t==37||t==45||t==56||t==57)&&eligible[t]&&!bad&&!tb&&!rbad)res.best_candidate_e2e=std::max(res.best_candidate_e2e,speed);
             if(exact&&eligible[t]&&!bad&&!tb&&!candidate)res.best_kernel=std::max(res.best_kernel,speed);
+            if((t==68||t==70)&&eligible[t]&&!bad&&!tb&&!cr[0])res.best_crt_candidate=std::max(res.best_crt_candidate,speed);
         }
         std::printf("[FAST] device=%d shape=%s backend=%s M=%d N=%d K=%d match=%zu/%zu mismatch=%zu tickets_bad=%zu tickets_checked=%d TMAC_s=%.6f status=%s\n",
-          dev,shape,names[t],m,n,k,got.size()-bad,got.size(),bad,tb,key&&want?80:0,speed,(bad||tb)?(required?"FAIL":"DIAGNOSTIC_MISMATCH"):(candidate?"CANDIDATE_PASS":"PASS"));
+          dev,shape,names[t],m,n,k,got.size()-bad,got.size(),bad,tb,key&&want?80:0,speed,(bad||tb||cr[0])?(required?"FAIL":"DIAGNOSTIC_MISMATCH"):(candidate?"CANDIDATE_PASS":"PASS"));
     }
     if(bench&&res.best_native>0){
         double ratio=res.best_exact/res.best_native;
@@ -697,6 +728,7 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
     }
     if(bench&&res.best_native>0)std::printf("[CANDIDATE_TARGET] device=%d shape=%s FP16_E2E_TMAC_s=%.6f ratio=%.6f (not mandatory exact gate)\n",dev,shape,res.best_candidate_e2e,res.best_candidate_e2e/res.best_native);
     if(bench&&res.best_native>0)std::printf("[KERNEL_TARGET] device=%d shape=%s best_exact_kernel_TMAC_s=%.6f ratio=%.6f (prep may be excluded)\n",dev,shape,res.best_kernel,res.best_kernel/res.best_native);
+    if(bench&&res.best_native>0)std::printf("[CRT_CANDIDATE_TARGET] device=%d shape=%s E2E_TMAC_s=%.6f ratio=%.6f (uncertified approximate high bits)\n",dev,shape,res.best_crt_candidate,res.best_crt_candidate/res.best_native);
     return res;
 }
 
@@ -707,7 +739,7 @@ int main(int argc,char** argv){
     constexpr int M=160,N=256,K=1024;
     auto a=read(dir+"/a.bin",M*K),b=read(dir+"/b.bin",N*K),key=read(dir+"/jkey.bin",32),want=read(dir+"/tickets.bin",80*32);
     for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8 input");
-    std::printf("[VERSION] alpha=0.9.1 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
+    std::printf("[VERSION] alpha=0.10 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
     const int ks[]={32,128,1024}; std::vector<uint32_t> ref[3];
     for(int z=0;z<3;++z){
         int k=ks[z];ref[z].resize(M*N);auto t=std::chrono::steady_clock::now();
@@ -792,14 +824,18 @@ int main(int argc,char** argv){
     std::vector<uint32_t> ir(IM*IN);
     for(int r=0;r<IM;++r)for(int c=0;c<IN;++c)ir[r*IN+c]=dot(ia.data()+r*IK,ib.data()+c*IK,IK);
     factor_ok=check_factor(ia,ib,ir,IM,IN,IK,"independent4096")&&factor_ok;
-    if(!limb_ok||raw_bad||long_bad||packed_bad||packed_long_bad||qc.bad||qs.bad||ql.bad||!adapt_ok||!factor_ok)return 4;if(cpu_only)return 0;
+    bool crt_ok=crt_cpu_gate(a,b,ref[2],M,N,K,"fixture1024");
+    crt_ok=crt_cpu_gate(sa,sb,sr,SM,SN,SK,"stress1024")&&crt_ok;
+    crt_ok=crt_cpu_gate(ua,ub,ur,UM,UN,LK,"unique4096")&&crt_ok;
+    crt_ok=crt_cpu_gate(ia,ib,ir,IM,IN,IK,"independent4096")&&crt_ok;
+    if(!limb_ok||raw_bad||long_bad||packed_bad||packed_long_bad||qc.bad||qs.bad||ql.bad||!adapt_ok||!factor_ok||!crt_ok)return 4;if(cpu_only)return 0;
     int count=0;ck(cudaGetDeviceCount(&count));int tested=0;bool fail=false;
     for(int dev=0;dev<count;++dev){
         cudaDeviceProp p{};ck(cudaGetDeviceProperties(&p,dev));
         if(!((p.major==8&&p.minor==9)||(p.major==12&&p.minor==0)))continue;
         ++tested;ck(cudaSetDevice(dev));
         std::printf("[DEVICE] ordinal=%d name=%s sm=%d%d multiprocessors=%d\n",dev,p.name,p.major,p.minor,p.multiProcessorCount);
-        bool eligible[62];std::fill(eligible,eligible+62,true);
+        bool eligible[71];std::fill(eligible,eligible+71,true);
         auto stress=fast_suite(dev,p.major,sa,sb,sr,nullptr,nullptr,SM,SN,SK,"stress1024",false,eligible);
         auto long_stress=fast_suite(dev,p.major,ua,ub,ur,nullptr,nullptr,UM,UN,LK,"unique4096",false,eligible);
         if(!stress.ok||!long_stress.ok)fail=true;
