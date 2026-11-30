@@ -2,6 +2,7 @@
 #include "scan_runtime.cuh"
 #include "scan_host_api.cuh"
 #include "scan_abi.cuh"
+bool cpu_gate34(const std::vector<uint8_t>&,const std::vector<uint8_t>&,int,int,int);
 bool cpu_gate32(const std::vector<uint8_t>&,const std::vector<uint8_t>&,int,int,int);
 extern "C" int pm_f780_pack(const void*,void*,int,int,int,void*);
 extern "C" int pm_f780_launch(const void*,const void*,int,int,int,const void*,const void*,void*,void*,int,void*,int,void*,void*);
