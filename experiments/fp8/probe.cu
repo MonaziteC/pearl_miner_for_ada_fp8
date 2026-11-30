@@ -434,6 +434,7 @@ template<int S> __global__ void subgroup_u32_kernel(const uint8_t* a,const uint8
 #include "crt_exact.cuh"
 #include "sparse_high.cuh"
 #include "adjacent_exact.cuh"
+#include "pipeline_exact.cuh"
 
 // ---- BLAKE3 single-block keyed compression ----
 inline uint32_t rotr(uint32_t x, int n) { return ((x >> n) | (x << (32 - n))); }
@@ -622,7 +623,11 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         adjacent_encode<true><<<(int(a.size())+127)/128,128>>>(da.p,ajfa.p,ajha.p,dpa.p,ajfs.p,int(a.size()));
         adjacent_encode<true><<<(int(b.size())+127)/128,128>>>(db.p,ajfb.p,ajhb.p,dpb.p,ajgs.p,int(b.size()));ck(cudaGetLastError());
     };
-    adj_prep();adj_factor_prep();
+    auto radix_prep=[&](){
+        encode_radix64_planes<<<(int(a.size())+127)/128,128>>>(da.p,a6.p,dpa.p,int(a.size()));
+        encode_radix64_planes<<<(int(b.size())+127)/128,128>>>(db.p,b6.p,dpb.p,int(b.size()));ck(cudaGetLastError());
+    };
+    adj_prep();adj_factor_prep();radix_prep();
     sparse7_prep();sparse9_prep();sparse10_prep();crt_prep();
     factor_prep();limb_prep();raw_launch();
     ck(cudaMemset(rawbad.p,0,4));
@@ -644,10 +649,11 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         "CRT6","CRT_ADAPT","CRT_ADAPT_8W","CRT_ADAPT_E2E","CRT_FP16_MOD2","CRT_FP16_MOD3","CRT_FP16_MOD3_E2E","CRT_NATIVE_FP8_MOD4","CRT_NATIVE_FP8_MOD4_E2E",
         "CRT_FP16_MOD2_E2E","CRT_FP16_MOD2_8W","CRT_FP16_MOD2_2W","CRT_FP16_MOD2_LEAN_E2E",
         "SPARSE_INT8_7","SPARSE_INT8_7_E2E","SPARSE_INT8_7_8W","SPARSE_FP16_9","SPARSE_FP16_9_E2E","SPARSE_FP16_10","SPARSE_FP16_10_E2E",
-        "ADJ255256","ADJ255256_E2E","ADJ255256_8W","ADJ255256_16x16","ADJ255256_32x8","ADJ255256_32x16","ADJ255256_16x16_E2E","ADJ255256_32x8_E2E","ADJ255256_CHAIN","ADJ_FACTOR2","ADJ_FACTOR2_E2E","ADJ_FACTOR1","ADJ_FACTOR1_E2E","ADJ_FACTOR2_16x16","FUSE7","FUSE7_E2E","FUSE7_8W","FUSE7_16x16","FUSE7_32x8","FUSE7_32x16","FUSE7_16x16_E2E","FUSE7_32x8_E2E","TILE7_16x16","TILE7_32x8","FUSE9","FUSE9_E2E","FUSE10","FUSE10_E2E","FUSE10_16x16","FUSE10_32x8","FUSE10_16x16_E2E"};
+        "ADJ255256","ADJ255256_E2E","ADJ255256_8W","ADJ255256_16x16","ADJ255256_32x8","ADJ255256_32x16","ADJ255256_16x16_E2E","ADJ255256_32x8_E2E","ADJ255256_CHAIN","ADJ_FACTOR2","ADJ_FACTOR2_E2E","ADJ_FACTOR1","ADJ_FACTOR1_E2E","ADJ_FACTOR2_16x16","FUSE7","FUSE7_E2E","FUSE7_8W","FUSE7_16x16","FUSE7_32x8","FUSE7_32x16","FUSE7_16x16_E2E","FUSE7_32x8_E2E","TILE7_16x16","TILE7_32x8","FUSE9","FUSE9_E2E","FUSE10","FUSE10_E2E","FUSE10_16x16","FUSE10_32x8","FUSE10_16x16_E2E",
+        "R64_DIRECT","R64_DIRECT_FAST","R64_DIRECT_FAST_E2E","R64_32x8","R64_32x8_E2E","R64_16x16_E2E","R64_32x16_E2E","R64_PIPE_SERIAL","R64_PIPE2","R64_PIPE2_E2E","R64_PIPE4_E2E","R64_PIPE_32x8_E2E","R64_PIPE_16x16_E2E","ADJ_DIRECT_FAST","ADJ_DIRECT_32x8_E2E","ADJ_DIRECT_32x8_8W_E2E","ADJ_PIPE_SERIAL","ADJ_PIPE2","ADJ_PIPE2_E2E","ADJ_PIPE4_E2E","ADJ_PIPE_32x8_E2E","ADJ_PIPE_16x16_E2E","H512_DIRECT_32x8_E2E","H512_PIPE2_E2E","H512_PIPE_32x8_E2E"};
     std::vector<uint32_t> got(ref.size());
     Timer timer;FastResult res;
-    for(int t=0;t<113;++t){
+    for(int t=0;t<138;++t){
         unsigned long long* check_ptr=nullptr;
         auto launch=[&](){
             switch(t){
@@ -764,6 +770,31 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
                 case 110:tiled_sparse_kernel<4,10,1,2,true><<<((m/16)*(n/16)+3)/4,128>>>(da.p,db.p,sha7.p,shb7.p,sha10.p,shb10.p,sma10.p,smb10.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
                 case 111:tiled_sparse_kernel<4,10,2,1,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,sha7.p,shb7.p,sha10.p,shb10.p,sma10.p,smb10.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
                 case 112:sparse10_prep();tiled_sparse_kernel<4,10,1,2,true><<<((m/16)*(n/16)+3)/4,128>>>(da.p,db.p,sha7.p,shb7.p,sha10.p,shb10.p,sma10.p,smb10.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 113:direct13_kernel<4,0,1,1,false><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 114:direct13_kernel<4,0,1,1,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 115:radix_prep();direct13_kernel<4,0,1,1,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 116:direct13_kernel<4,0,2,1,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 117:radix_prep();direct13_kernel<4,0,2,1,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 118:radix_prep();direct13_kernel<4,0,1,2,true><<<((m/16)*(n/16)+3)/4,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 119:radix_prep();direct13_kernel<4,0,2,2,true><<<((m/32)*(n/16)+3)/4,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 120:pipe13_kernel<2,0,1,1,true,true><<<((m/16)*(n/8)+1)/2,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 121:pipe13_kernel<2,0,1,1,true,false><<<((m/16)*(n/8)+1)/2,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 122:radix_prep();pipe13_kernel<2,0,1,1,true,false><<<((m/16)*(n/8)+1)/2,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 123:radix_prep();pipe13_kernel<4,0,1,1,true,false><<<((m/16)*(n/8)+3)/4,256>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 124:radix_prep();pipe13_kernel<2,0,2,1,true,false><<<((m/32)*(n/8)+1)/2,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 125:radix_prep();pipe13_kernel<2,0,1,2,true,false><<<((m/16)*(n/16)+1)/2,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 126:direct13_kernel<4,1,1,1,true><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,aja.p,ajb.p,ajha.p,ajhb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 127:adj_prep();direct13_kernel<4,1,2,1,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,aja.p,ajb.p,ajha.p,ajhb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 128:adj_prep();direct13_kernel<8,1,2,1,true><<<((m/32)*(n/8)+7)/8,256>>>(da.p,db.p,aja.p,ajb.p,ajha.p,ajhb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 129:pipe13_kernel<2,1,1,1,true,true><<<((m/16)*(n/8)+1)/2,128>>>(da.p,db.p,aja.p,ajb.p,ajha.p,ajhb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 130:pipe13_kernel<2,1,1,1,true,false><<<((m/16)*(n/8)+1)/2,128>>>(da.p,db.p,aja.p,ajb.p,ajha.p,ajhb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 131:adj_prep();pipe13_kernel<2,1,1,1,true,false><<<((m/16)*(n/8)+1)/2,128>>>(da.p,db.p,aja.p,ajb.p,ajha.p,ajhb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 132:adj_prep();pipe13_kernel<4,1,1,1,true,false><<<((m/16)*(n/8)+3)/4,256>>>(da.p,db.p,aja.p,ajb.p,ajha.p,ajhb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 133:adj_prep();pipe13_kernel<2,1,2,1,true,false><<<((m/32)*(n/8)+1)/2,128>>>(da.p,db.p,aja.p,ajb.p,ajha.p,ajhb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 134:adj_prep();pipe13_kernel<2,1,1,2,true,false><<<((m/16)*(n/16)+1)/2,128>>>(da.p,db.p,aja.p,ajb.p,ajha.p,ajhb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 135:plane_prep();limb_prep();direct13_kernel<4,2,2,1,true><<<((m/32)*(n/8)+3)/4,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 136:plane_prep();limb_prep();pipe13_kernel<2,2,1,1,true,false><<<((m/16)*(n/8)+1)/2,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 137:plane_prep();limb_prep();pipe13_kernel<2,2,2,1,true,false><<<((m/32)*(n/8)+1)/2,128>>>(da.p,db.p,a6.p,b6.p,ha.p,hb.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
             }
             ck(cudaGetLastError());
         };
@@ -772,17 +803,17 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         launch();ck(cudaDeviceSynchronize());ck(cudaMemcpy(got.data(),out.p,got.size()*4,cudaMemcpyDeviceToHost));
         if(t>=62){
             ck(cudaMemcpy(cr,crstats.p,sizeof(cr),cudaMemcpyDeviceToHost));check_ptr=nullptr;
-            std::printf("[%s] device=%d shape=%s backend=%s checked=%llu mismatch=%llu max_est_error=%llu status=%s\n",t>=96?"FUSED_RAW_GATE":t>=82?"ADJ_RAW_GATE":t>=75?"SPARSE_RAW_GATE":"CRT_RAW_GATE",dev,shape,names[t],cr[1],cr[0],cr[2],cr[0]?"FAIL":"PASS");
+            std::printf("[%s] device=%d shape=%s backend=%s checked=%llu mismatch=%llu max_est_error=%llu status=%s\n",t>=113?"PIPE13_RAW_GATE":t>=96?"FUSED_RAW_GATE":t>=82?"ADJ_RAW_GATE":t>=75?"SPARSE_RAW_GATE":"CRT_RAW_GATE",dev,shape,names[t],cr[1],cr[0],cr[2],cr[0]?"FAIL":"PASS");
         }
         size_t bad=compare(got,ref,names[t],dev,k,n);
         size_t tb=key&&want?tickets(got,*key,*want,m,n):0;
         bool exact=t>=2;
-        bool candidate=t==13||(t>=33&&t<=37&&t!=35)||t==44||t==45||(t>=52&&t<=57)||(t>=66&&t<=74)||(t>=78&&!(t==96||t==97||t==98||t==99||t==100||t==101||t==102||t==103||t==104||t==105));
+        bool candidate=t==13||(t>=33&&t<=37&&t!=35)||t==44||t==45||(t>=52&&t<=57)||(t>=66&&t<=74)||(t>=78&&!(t==96||t==97||t==98||t==99||t==100||t==101||t==102||t==103||t==104||t==105||t==113||t==114||t==115||t==116||t==117||t==118||t==119||t==120||t==121||t==122||t==123||t==124||t==125));
         bool required=(exact&&!candidate)||(!exact&&major==12);
         if(candidate&&t>=33&&rbad)eligible[t]=false;
         if(bad||tb||cr[0]){eligible[t]=false;if(required)res.ok=false;}
         double speed=0;
-        bool time_this=bench&&(t>=71||t==0||t==1||t==2||t==7||t==14||t==15||t==33||t==34||t==35||t==40||t==42||t==49||t==51||t==53||t==56||t==61||t==65||t==66||t==68||t==70);
+        bool time_this=bench&&(t>=113||t==74||t==71||t==72||t==73||t==76||t==87||t==86||t==89||t==83||t==97||t==0||t==1||t==2||t==7||t==14||t==15||t==33||t==34||t==35||t==40||t==42||t==49||t==51||t==53||t==56||t==61||t==65||t==66||t==68||t==70);
         if(time_this){
             auto timed=[&](int reps){
                 ck(cudaEventRecord(timer.a));for(int i=0;i<reps;++i)launch();
@@ -796,10 +827,10 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
             std::printf("[FAST_TIMING] device=%d shape=%s backend=%s reps=%d min_ms=%.6f median_ms=%.6f max_ms=%.6f\n",dev,shape,names[t],reps,ts[0],ts[1],ts[2]);
             if(!exact&&(!bad||major==8))res.best_native=std::max(res.best_native,speed);
             // The unproven FP16 hardware candidate is reported but excluded from the exact performance gate.
-            if(exact&&!candidate&&(t<22||t==25||t==32||t==42||t==51||t==61||t==65||t==76||t==97||t==102||t==103)&&eligible[t]&&!bad&&!tb)res.best_exact=std::max(res.best_exact,speed);
-            if((t==34||t==37||t==45||t==56||t==57||t==79||t==81||t==107||t==109||t==112)&&eligible[t]&&!bad&&!tb&&!rbad)res.best_candidate_e2e=std::max(res.best_candidate_e2e,speed);
+            if(exact&&!candidate&&(t<22||t==25||t==32||t==42||t==51||t==61||t==65||t==76||t==97||t==102||t==103||t==115||t==117||t==118||t==119||t==122||t==123||t==124||t==125)&&eligible[t]&&!bad&&!tb)res.best_exact=std::max(res.best_exact,speed);
+            if((t==34||t==37||t==45||t==56||t==57||t==79||t==81||t==107||t==109||t==112||t==135||t==136||t==137)&&eligible[t]&&!bad&&!tb&&!rbad)res.best_candidate_e2e=std::max(res.best_candidate_e2e,speed);
             if(exact&&eligible[t]&&!bad&&!tb&&!candidate)res.best_kernel=std::max(res.best_kernel,speed);
-            if((t==68||t==70||t==71||t==74||t==83||t==88||t==89||t==92)&&eligible[t]&&!bad&&!tb&&!cr[0])res.best_crt_candidate=std::max(res.best_crt_candidate,speed);
+            if((t==68||t==70||t==71||t==74||t==83||t==88||t==89||t==92||t==127||t==128||t==131||t==132||t==133||t==134)&&eligible[t]&&!bad&&!tb&&!cr[0])res.best_crt_candidate=std::max(res.best_crt_candidate,speed);
         }
         std::printf("[FAST] device=%d shape=%s backend=%s M=%d N=%d K=%d match=%zu/%zu mismatch=%zu tickets_bad=%zu tickets_checked=%d TMAC_s=%.6f status=%s\n",
           dev,shape,names[t],m,n,k,got.size()-bad,got.size(),bad,tb,key&&want?80:0,speed,(bad||tb||cr[0])?(required?"FAIL":"DIAGNOSTIC_MISMATCH"):(candidate?"CANDIDATE_PASS":"PASS"));
@@ -822,7 +853,7 @@ int main(int argc,char** argv){
     constexpr int M=160,N=256,K=1024;
     auto a=read(dir+"/a.bin",M*K),b=read(dir+"/b.bin",N*K),key=read(dir+"/jkey.bin",32),want=read(dir+"/tickets.bin",80*32);
     for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8 input");
-    std::printf("[VERSION] alpha=0.12 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
+    std::printf("[VERSION] alpha=0.13 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
     const int ks[]={32,128,1024}; std::vector<uint32_t> ref[3];
     for(int z=0;z<3;++z){
         int k=ks[z];ref[z].resize(M*N);auto t=std::chrono::steady_clock::now();
@@ -923,14 +954,18 @@ int main(int argc,char** argv){
     fuse_ok=fused_cpu_gate(sa,sb,sr,SM,SN,SK,"stress1024")&&fuse_ok;
     fuse_ok=fused_cpu_gate(ua,ub,ur,UM,UN,LK,"unique4096")&&fuse_ok;
     fuse_ok=fused_cpu_gate(ia,ib,ir,IM,IN,IK,"independent4096")&&fuse_ok;
-    if(!limb_ok||raw_bad||long_bad||packed_bad||packed_long_bad||qc.bad||qs.bad||ql.bad||!adapt_ok||!factor_ok||!crt_ok||!sparse_ok||!adj_ok||!fuse_ok)return 4;if(cpu_only)return 0;
+    bool replay_ok=replay13_cpu_gate(a,b,ref[2],M,N,K,"fixture1024");
+    replay_ok=replay13_cpu_gate(sa,sb,sr,SM,SN,SK,"stress1024")&&replay_ok;
+    replay_ok=replay13_cpu_gate(ua,ub,ur,UM,UN,LK,"unique4096")&&replay_ok;
+    replay_ok=replay13_cpu_gate(ia,ib,ir,IM,IN,IK,"independent4096")&&replay_ok;
+    if(!limb_ok||raw_bad||long_bad||packed_bad||packed_long_bad||qc.bad||qs.bad||ql.bad||!adapt_ok||!factor_ok||!crt_ok||!sparse_ok||!adj_ok||!fuse_ok||!replay_ok)return 4;if(cpu_only)return 0;
     int count=0;ck(cudaGetDeviceCount(&count));int tested=0;bool fail=false;
     for(int dev=0;dev<count;++dev){
         cudaDeviceProp p{};ck(cudaGetDeviceProperties(&p,dev));
         if(!((p.major==8&&p.minor==9)||(p.major==12&&p.minor==0)))continue;
         ++tested;ck(cudaSetDevice(dev));
         std::printf("[DEVICE] ordinal=%d name=%s sm=%d%d multiprocessors=%d\n",dev,p.name,p.major,p.minor,p.multiProcessorCount);
-        bool eligible[113];std::fill(eligible,eligible+113,true);
+        bool eligible[138];std::fill(eligible,eligible+138,true);
         auto stress=fast_suite(dev,p.major,sa,sb,sr,nullptr,nullptr,SM,SN,SK,"stress1024",false,eligible);
         auto long_stress=fast_suite(dev,p.major,ua,ub,ur,nullptr,nullptr,UM,UN,LK,"unique4096",false,eligible);
         if(!stress.ok||!long_stress.ok)fail=true;
