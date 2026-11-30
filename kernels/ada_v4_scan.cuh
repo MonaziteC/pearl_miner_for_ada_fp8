@@ -330,11 +330,12 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
     auto params=read(dir+"/params.bin",84);
     if(std::memcmp(params.data(),"PRLSCN01",8))throw std::runtime_error("bad production bundle");
     int m=int(le(params.data()+8)),n=int(le(params.data()+12)),k=int(le(params.data()+16));
-    if(m!=1600||n!=2560||k!=4096)throw std::runtime_error("unexpected production shape");
+    if(m!=1600||(n!=2560&&n!=10240)||k!=4096)throw std::runtime_error("unexpected production shape");
     int tiles=(m/16)*(n/32),mac_blocks=(m/160)*(n/256);
     auto a=read(dir+"/a.bin",size_t(m)*k),b=read(dir+"/b.bin",size_t(n)*k);
     std::ifstream sf(dir+"/samples.bin",std::ios::binary|std::ios::ate);auto sz=sf.tellg();if(sz!=72&&sz!=576)throw std::runtime_error("bad sample length");sf.close();
     int ns=int(sz)/36;auto samples=read(dir+"/samples.bin",size_t(ns)*36);
+    bool deferred=selected>=0&&mode!="AUTO"&&ns==2&&std::ifstream(dir+"/deferred26.flag").good();
     for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8");
     uint32_t key[8],bound[8];for(int i=0;i<8;++i){key[i]=le(params.data()+20+4*i);bound[i]=le(params.data()+52+4*i);}
     auto reference=[&](uint32_t id,uint32_t* d){
@@ -410,13 +411,13 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
             std::vector<uint32_t> hh(c);if(c)ck(cudaMemcpy(hh.data(),hits.p,4*c,cudaMemcpyDeviceToHost));
             std::vector<uint32_t> expected;
             int errors=0;
-            for(int i=0;i<ns;++i){auto z=samples.data()+36*i;auto id=le(z);for(int j=0;j<8;++j)errors+=got[size_t(id)*8+j]!=le(z+4+4*j);}
+            for(int i=0;i<ns;++i){auto z=samples.data()+36*i;auto id=le(z);if(id>=uint32_t(tiles))throw std::runtime_error("bad sample id");if(!deferred)for(int j=0;j<8;++j)errors+=got[size_t(id)*8+j]!=le(z+4+4*j);}
             for(int id=0;id<tiles;++id){bool ok=true;for(int j=7;j>=0;--j){auto v=got[size_t(id)*8+j];if(v>bound[j]){ok=false;break;}if(v<bound[j])break;}if(ok)expected.push_back((uint32_t(id/(n/32))<<16)|uint32_t(id%(n/32)));}
             std::sort(hh.begin(),hh.end());std::sort(expected.begin(),expected.end());
             if(hh!=expected)++errors;
             if(!bestdig.empty()&&got!=bestdig)++errors;
             if(!cross.empty()&&got!=cross)++errors;
-            std::printf("[SCAN_GATE] device=%d backend=%s digest_samples=%d all_tiles=%d hits=%u mismatch=%d %s\n",dev,name,ns,tiles,c,errors,errors?"FAIL":"PASS");
+            std::printf("[SCAN_GATE] device=%d backend=%s digest_samples=%d deferred_samples=%d all_tiles=%d hits=%u mismatch=%d %s\n",dev,name,deferred?0:ns,deferred?ns:0,tiles,c,errors,errors?"FAIL":"PASS");
             if(errors){fail=true;return;}
             float ep=fused?0:once_pack,gp=once_scan,full=once;
             if(!single){ep=fused?0.0f:measure(prep);gp=measure([&](){run(false);});full=measure([&](){prep();run(false);});}
@@ -498,6 +499,12 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
         auto put=[&](uint32_t v){char q[4];for(int j=0;j<4;++j)q[j]=char(v>>(8*j));o.write(q,4);};
         for(uint32_t v:besthits){uint32_t id=(v>>16)*(n/32)+(v&65535u);put(id);for(int i=0;i<8;++i)put(bestdig[size_t(id)*8+i]);}
         o.close();if(!o)throw std::runtime_error("write hits failed");
+        if(deferred){
+            std::ofstream sampleout(results+"/gpu-samples.bin",std::ios::binary);
+            auto wr=[&](uint32_t v){char b[4];for(int j=0;j<4;++j)b[j]=char(v>>(8*j));sampleout.write(b,4);};
+            for(int i=0;i<ns;++i){auto id=le(samples.data()+36*i);wr(id);for(int j=0;j<8;++j)wr(bestdig[size_t(id)*8+j]);}
+            sampleout.close();if(!sampleout)throw std::runtime_error("sample write failed");
+        }
         std::printf("[SCAN_BEST] device=%d name=%s backend=%s full_ms=%.6f full_TMAC_s=%.6f hits=%zu scope=preloaded_shared_job_pack_and_scan result=%s\n",dev,prop.name,bestname,best,double(m)*n*k/(best*1e9),besthits.size(),file.c_str());
     }
     if(tested==2&&!fail)std::printf("[SCAN_CROSS] all_tile_digests=%d PASS\n",tiles);

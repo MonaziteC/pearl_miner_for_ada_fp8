@@ -81,12 +81,12 @@ mod production {
     use zk_pow::v4::api::{
         prequant::BLOCK_SIZE,primitives::Sides,
         public_params::{CommonParams,HashId,JobParams,OperandParams,Quant},
-        verify::{ada_scan_keys,ada_scan_inputs,ada_scan_digest,ada_scan_share_bound,ada_scan_full_inputs,ada_scan_cached25,ada_scan_noise_cpu25,AdaPrepCache25},
+        verify::{ada_scan_keys,ada_scan_inputs,ada_scan_digest,ada_scan_share_bound,ada_scan_full_inputs,ada_scan_cached25,ada_scan_noise_cpu25,AdaPrepCache25,ada_cached26,ada_quant_cpu26,ada_sample26,ada_verify26},
     };
-    pub const M:usize=1600;pub const N:usize=2560;pub const K:usize=4096;
+    pub const M:usize=1600;pub const N:usize=10240;pub const K:usize=4096;
     const H:usize=16;const W:usize=32;
     const HASH:HashId=HashId::Blake3Chunk1024;
-    const TILES:usize=M/H*(N/W);
+    pub const TILES:usize=M/H*(N/W);
     pub(super) struct Trees { av:MerkleTree,as_:MerkleTree,bv:std::sync::Arc<MerkleTree>,bs:std::sync::Arc<MerkleTree>,header:IncompleteBlockHeader,job:JobParams }
     fn trees(a:&[u8],b:&[u8],header:IncompleteBlockHeader,parent:BlockHeader)->Result<Trees>{
         ensure!(a.len()==M*K&&b.len()==N*K,"raw plane length");
@@ -171,8 +171,8 @@ mod production {
     pub(super) struct Prep25{
         parent:Option<[u8;32]>,b:Vec<u8>,bt:Option<(std::sync::Arc<MerkleTree>,std::sync::Arc<MerkleTree>)>,cache:AdaPrepCache25,
     }
-    pub(super) fn live25<F>(dir:&Path,header:IncompleteBlockHeader,parent:BlockHeader,bits:u32,cal:bool,state:&mut Prep25,noise:F)->Result<Trees>
-    where F:FnMut(&[u8],&[u8],usize,usize)->Result<Vec<f32>>{
+    pub(super) fn live25<F>(dir:&Path,header:IncompleteBlockHeader,parent:BlockHeader,bits:u32,cal:bool,defer:bool,state:&mut Prep25,noise:F)->Result<Trees>
+    where F:FnMut(&[u8],&[u8],&[u8],&[[u32;3]],usize,usize)->Result<Vec<u8>>{
         fs::create_dir_all(dir)?;
         let start=Instant::now();let mut rng=rand::rng();
         let mut random=|n:usize|{let mut x=vec![0;n];for v in &mut x{let q=rng.next_u32();*v=((q&127)as i16+((q>>16)&127)as i16-127)as i8 as u8;}x};
@@ -190,7 +190,7 @@ mod production {
         let t=Trees{av:tree(&a,ka)?,as_:tree(&scale(M),ka)?,bv:bv.clone(),bs:bs.clone(),header,job};
         let merkle_s=start.elapsed().as_secs_f64();
         let now=Instant::now();
-        let (qa,qb,key,reuse)=ada_scan_cached25(&header,&proof(&t,0,0)?,&a,&state.b,&mut state.cache,noise)?;
+        let (qa,qb,key,reuse)=ada_cached26(&header,&proof(&t,0,0)?,&a,&state.b,&mut state.cache,noise)?;
         let quant_s=now.elapsed().as_secs_f64();
         ensure!(qa.len()==M*K&&qb.len()==N*K,"prep25 quant shape");
         let mut params=Vec::new();params.extend_from_slice(b"PRLSCN01");
@@ -201,14 +201,19 @@ mod production {
         // measured rounds; calibration checks 16. Every share is still verified.
         for i in 0..n{
             let id=if cal{i*(TILES-1)/15}else if i==0{0}else{1+rng.next_u32()as usize%(TILES-1)};
-            let tr=id/(N/W);let tc=id%(N/W);let p=proof(&t,tr,tc)?;
-            let (x,y,kk,_)=ada_scan_inputs(&header,&p)?;
-            ensure!(x==qa[tr*H*K..(tr+1)*H*K]&&y==qb[tc*W*K..(tc+1)*W*K]&&kk==key,"prep25 official strip mismatch");
-            samples.extend_from_slice(&(id as u32).to_le_bytes());samples.extend_from_slice(&ada_scan_digest(&header,&p)?);
+            let tr=id/(N/W);let tc=id%(N/W);
+            samples.extend_from_slice(&(id as u32).to_le_bytes());
+            if defer&&!cal{samples.extend_from_slice(&[0u8;32]);}
+            else{
+                let p=proof(&t,tr,tc)?;let (x,y,kk,digest)=ada_sample26(&header,&p)?;
+                ensure!(x==qa[tr*H*K..(tr+1)*H*K]&&y==qb[tc*W*K..(tc+1)*W*K]&&kk==key,"prep26 official strip mismatch");
+                samples.extend_from_slice(&digest);
+            }
         }
         let sample_s=now.elapsed().as_secs_f64();let now=Instant::now();
         fs::write(dir.join("a.bin"),qa)?;fs::write(dir.join("b.bin"),qb)?;
         fs::write(dir.join("params.bin"),params)?;fs::write(dir.join("samples.bin"),samples)?;
+        if defer&&!cal{fs::write(dir.join("deferred26.flag"),b"1")?;}
         fs::write(dir.join("header.bin"),header.to_bytes())?;fs::write(dir.join("parent.bin"),parent.to_bytes())?;
         println!("[PREP25_JOB] reuse_B={reuse} merkle_s={merkle_s:.6} quant_s={quant_s:.6} sample_s={sample_s:.6} io_s={:.6} total_s={:.6} samples={n}",now.elapsed().as_secs_f64(),start.elapsed().as_secs_f64());
         Ok(t)
@@ -220,11 +225,11 @@ mod production {
         let mut state=Prep25::default();
         let j0=dir.join("job0");let j1=dir.join("job1");
         let mut calls=0;
-        let mut exact=|e:&[u8],f:&[u8],m:usize,n:usize|{
-            calls+=1;ada_scan_noise_cpu25(e,f,m,n)
+        let mut exact=|e:&[u8],f:&[u8],v:&[u8],rows:&[[u32;3]],m:usize,n:usize|{
+            calls+=1;ada_quant_cpu26(e,f,v,rows,m,n)
         };
-        let t0=live25(&j0,header,parent,header.nbits,false,&mut state,&mut exact)?;
-        let t1=live25(&j1,header,parent,header.nbits,false,&mut state,&mut exact)?;
+        let t0=live25(&j0,header,parent,header.nbits,false,false,&mut state,&mut exact)?;
+        let t1=live25(&j1,header,parent,header.nbits,false,false,&mut state,&mut exact)?;
         ensure!(calls==3,"B noise recomputed: calls={calls}");
         ensure!(fs::read(j0.join("a.bin"))?!=fs::read(j1.join("a.bin"))?,"duplicate A");
         ensure!(fs::read(j0.join("b.bin"))?==fs::read(j1.join("b.bin"))?,"cached B changed");
@@ -233,20 +238,42 @@ mod production {
         ensure!(std::sync::Arc::ptr_eq(&t0.bv,&t1.bv),"B tree not reused");
         ensure!(std::sync::Arc::ptr_eq(&t0.bs,&t1.bs),"B scale tree not reused");
         ensure!(ada_scan_digest(&header,&proof(&t0,0,0)?)?!=ada_scan_digest(&header,&proof(&t1,0,0)?)?,"duplicate digest");
+        for t in [&t0,&t1]{
+            for id in [0usize,TILES-1]{
+                let p=proof(t,id/(N/W),id%(N/W))?;let dg=ada_scan_digest(&header,&p)?;
+                ensure!(ada_verify26(&header,&p,header.nbits,&dg)?==verify_plain_proof(&header,&p,Some(header.nbits)).is_ok(),"single-pass policy differs from official");
+            }
+        }
+        println!("[VERIFY26_GATE] official_equivalence=4 PASS");
         println!("[CACHE25_GATE] fresh_A=2 distinct_keys=2 B_noise_calls=1 B_tree_shared=1 official_sample_checks=4 PASS");
         Ok(())
     }
-    pub(super) fn verify25(t:&Trees,file:&Path,bits:u32)->Result<(usize,usize)>{
-        let data=fs::read(file)?;ensure!(data.len()%36==0,"invalid hit record");
-        let mut seen=std::collections::HashSet::new();let mut a=0;let mut b=0;
-        for r in data.chunks_exact(36){
+    pub(super) fn verify25(t:&Trees,path:&Path,id:i32,bits:u32)->Result<(usize,usize)>{
+        use plonky2_maybe_rayon::*;
+        let data=fs::read(path.join(format!("gpu-{id}.bin")))?;ensure!(data.len()%36==0,"invalid hit record");
+        let mut seen=std::collections::HashSet::new();
+        for r in data.chunks_exact(36){let id=u32::from_le_bytes(r[..4].try_into()?)as usize;ensure!(id<TILES&&seen.insert(id),"invalid or duplicate hit");}
+        let records:Vec<&[u8]>=data.chunks_exact(36).collect();
+        let result:Result<Vec<bool>>=records.par_iter().map(|r|{
             let id=u32::from_le_bytes(r[..4].try_into()?)as usize;
-            ensure!(id<TILES&&seen.insert(id),"invalid or duplicate hit");
-            let p=proof(t,id/(N/W),id%(N/W))?;
-            ensure!(ada_scan_digest(&t.header,&p)?==r[4..36],"GPU digest mismatch tile {id}");
-            match verify_plain_proof(&t.header,&p,Some(bits)){Ok(())=>a+=1,Err(e)=>{b+=1;println!("[POOL_REJECT25] tile={id} {e:#}");}}
+            ada_verify26(&t.header,&proof(t,id/(N/W),id%(N/W))?,bits,&r[4..36])
+        }).collect();
+        let result=result?;let a=result.iter().filter(|&&v|v).count();let b=result.len()-a;
+        if path.join("deferred26.flag").exists(){
+            let requested=fs::read(path.join("samples.bin"))?;let returned=fs::read(path.join("gpu-samples.bin"))?;
+            ensure!(requested.len()==72&&returned.len()==72,"missing deferred samples");
+            let qa=fs::read(path.join("a.bin"))?;let qb=fs::read(path.join("b.bin"))?;let params=fs::read(path.join("params.bin"))?;
+            let pairs:Vec<(&[u8],&[u8])>=requested.chunks_exact(36).zip(returned.chunks_exact(36)).collect();
+            pairs.par_iter().try_for_each(|(q,g)|->Result<()>{
+                ensure!(q[..4]==g[..4],"deferred sample id mismatch");
+                let id=u32::from_le_bytes(q[..4].try_into()?)as usize;ensure!(id<TILES,"sample out of range");
+                let tr=id/(N/W);let tc=id%(N/W);
+                let (x,y,key,d)=ada_sample26(&t.header,&proof(t,tr,tc)?)?;
+                ensure!(x==qa[tr*H*K..(tr+1)*H*K]&&y==qb[tc*W*K..(tc+1)*W*K]&&key==params[20..52]&&d==g[4..36],"deferred official sample mismatch");Ok(())
+            })?;
+            println!("[DEFERRED26_GATE] worker={id} samples=2 PASS");
         }
-        Ok((a,b))
+        println!("[VERIFY26] worker={id} shares={} accepted={a} rejected={b} single_policy_replay=1 parallel=1",result.len());Ok((a,b))
     }
 
 }
@@ -257,7 +284,7 @@ mod local23 {
     use std::{io::{BufRead,BufReader},net::{TcpListener,TcpStream},path::PathBuf,process::Command,time::Duration};
     use serde_json::{Value,json};
     use sha2::{Sha256,Digest};
-    const SHARE_BITS:u32=0x1d00ffff;
+    const SHARE_BITS:u32=0x1c3fffff;
     const ROUNDS:usize=24;
     #[derive(Clone)] struct Node { ctl:PathBuf,user:String,pass:String }
     impl Node {
@@ -343,25 +370,25 @@ mod local23 {
             let input=child.stdin.take().context("child stdin")?;let output=BufReader::new(child.stdout.take().context("child stdout")?);
             Ok(Self{child,input,output})
         }
-        fn noise(&mut self,e:&[u8],f:&[u8],m:usize,n:usize)->Result<Vec<f32>>{
+        fn quant(&mut self,e:&[u8],f:&[u8],v:&[u8],row:&[[u32;3]],m:usize,n:usize)->Result<Vec<u8>>{
             use std::io::Read;
-            ensure!(m<=2560&&n==4096&&e.len()==m*32&&f.len()==n*32,"noise pipe shape");
-            self.input.write_all(&(m as u32).to_le_bytes())?;self.input.write_all(e)?;self.input.write_all(f)?;self.input.flush()?;
-            let mut data=vec![0u8;m*n*4];self.output.read_exact(&mut data)?;
-            let values:Vec<f32>=data.chunks_exact(4).map(|x|f32::from_le_bytes(x.try_into().unwrap())).collect();
-            ensure!(values.iter().all(|v|v.is_finite()),"nonfinite noise output");Ok(values)
+            ensure!(m<=10240&&n==4096&&e.len()==m*32&&f.len()==n*32&&v.len()==m*n&&row.len()==m,"quant pipe shape");
+            writeln!(self.input,"Q {m}")?;self.input.write_all(e)?;self.input.write_all(f)?;self.input.write_all(v)?;
+            let mut meta=Vec::with_capacity(m*12);for r in row{for x in r{meta.extend_from_slice(&x.to_le_bytes());}}
+            self.input.write_all(&meta)?;self.input.flush()?;
+            let mut data=vec![0u8;m*n];self.output.read_exact(&mut data)?;Ok(data)
         }
         fn scan(&mut self,path:&Path)->Result<()>{
             let path=path.to_str().context("non-UTF8 path")?;
             ensure!(!path.contains('\n')&&!path.contains('\r'),"invalid job path");
-            writeln!(self.input,"{path}")?;self.input.flush()?;
+            writeln!(self.input,"S {path}")?;self.input.flush()?;
             loop{let mut line=String::new();ensure!(self.output.read_line(&mut line)?>0,"GPU scan process exited");print!("{line}");if line.starts_with("[GPU_DONE25] "){return Ok(());}}
         }
     }
     impl Drop for Child25{fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}}
     struct Prepared25{seq:usize,path:PathBuf,tip:String,trees:production::Trees,prepare_s:f64}
     struct Ack25{seq:usize,a:usize,r:usize,s:usize,verify_s:f64}
-    fn server(mut sock:TcpStream,node:Node,root:PathBuf,id:i32,engine:PathBuf)->Result<()>{
+    fn server(mut sock:TcpStream,node:Node,root:PathBuf,id:i32,gpu:std::sync::Arc<std::sync::Mutex<Child25>>)->Result<()>{
         use std::sync::mpsc::sync_channel;
         let (ready_tx,ready_rx)=sync_channel::<Result<Prepared25>>(2);
         let (verify_tx,verify_rx)=sync_channel::<Prepared25>(2);
@@ -373,17 +400,17 @@ mod local23 {
             let pn=node.clone();let vn=node.clone();
             let producer=scope.spawn(move||{
                 let mut state=production::Prep25::default();
-                let mut noise=Child25::new(&engine,"--noise-loop25",id).ok();
+                let mut template_cache:Option<(Instant,(IncompleteBlockHeader,BlockHeader,String,u64))>=None;
                 for seq in 0..=ROUNDS{
                     let j=(||->Result<Prepared25>{
-                        let now=Instant::now();let (h,parent,tip,height)=template(&pn)?;
+                        let now=Instant::now();
+                        if template_cache.as_ref().map_or(true,|(t,_)|t.elapsed()>Duration::from_millis(500)){template_cache=Some((Instant::now(),template(&pn)?));}
+                        let (h,parent,tip,height)=template_cache.as_ref().unwrap().1.clone();
                         let path=root.join(format!("worker-{id}")).join(format!("job-{seq}"));
-                        let trees=production::live25(&path,h,parent,SHARE_BITS,seq==0,&mut state,|e,f,m,n|{
-                            if let Some(child)=noise.as_mut(){
-                                match child.noise(e,f,m,n){Ok(v)=>return Ok(v),Err(err)=>{eprintln!("[NOISE25_FALLBACK] worker={id} {err:#}");}}
-                                noise=None;
-                            }
-                            zk_pow::v4::api::verify::ada_scan_noise_cpu25(e,f,m,n)
+                        let trees=production::live25(&path,h,parent,SHARE_BITS,seq==0,true,&mut state,|e,f,v,rows,m,n|{
+                            let start=Instant::now();let mut child=gpu.lock().map_err(|_|anyhow::anyhow!("GPU context lock poisoned"))?;
+                            let wait=start.elapsed().as_secs_f64();let out=child.quant(e,f,v,rows,m,n)?;
+                            println!("[GPU_QUEUE26] worker={id} op=quant lock_wait_s={wait:.6}");Ok(out)
                         })?;
                         let prepare_s=now.elapsed().as_secs_f64();
                         println!("[POOL_JOB25] worker={id} seq={seq} height={height} tip={tip} prepare_s={prepare_s:.6}");
@@ -396,8 +423,8 @@ mod local23 {
                 for j in verify_rx{
                     let answer=(||->Result<Ack25>{
                         let start=Instant::now();
+                        let (a,b)=production::verify25(&j.trees,&j.path,id,SHARE_BITS)?;
                         let current=vn.rpc("getbestblockhash",&[])?;
-                        let (a,b)=production::verify25(&j.trees,&j.path.join(format!("gpu-{id}.bin")),SHARE_BITS)?;
                         let stale=current.as_str()!=Some(j.tip.as_str());
                         let (a,r,s)=if stale{(0,b,a)}else{(a,b,0)};
                         let verify_s=start.elapsed().as_secs_f64();
@@ -432,9 +459,9 @@ mod local23 {
             result
         })
     }
-    fn worker(mut s:TcpStream,engine:PathBuf,id:i32)->Result<()>{
+    fn worker(mut s:TcpStream,gpu_child:std::sync::Arc<std::sync::Mutex<Child25>>,id:i32)->Result<()>{
         let mut r=BufReader::new(s.try_clone()?);
-        let mut gpu_child=Child25::new(&engine,"--scan-loop25",id)?;
+
         let mut mode=String::new();
         let mut accepted=0u64;let mut rejected=0u64;let mut stale=0u64;
         let mut gpu=0.0;let mut prepare=0.0;let mut verify=0.0;let mut queue_wait=0.0;
@@ -446,7 +473,10 @@ mod local23 {
             let j=recv(&mut r)?;ensure!(j["op"]=="job"&&j["seq"].as_u64()==Some(seq as u64),"bad pool job");
             let wait=now.elapsed().as_secs_f64();
             let path=PathBuf::from(strfield(&j,"path")?);
-            let start=Instant::now();gpu_child.scan(&path)?;let scan_wall=start.elapsed().as_secs_f64();
+            let start=Instant::now();
+            {let mut child=gpu_child.lock().map_err(|_|anyhow::anyhow!("GPU context lock poisoned"))?;
+             println!("[GPU_QUEUE26] worker={id} op=scan lock_wait_s={:.6}",start.elapsed().as_secs_f64());child.scan(&path)?;}
+            let scan_wall=start.elapsed().as_secs_f64();
             let stats=fs::read_to_string(path.join("worker-stats.txt"))?;let mut fields=stats.split_whitespace();
             mode=fields.next().context("missing selected mode")?.to_string();
             let ms:f64=fields.next().context("missing GPU elapsed")?.parse()?;
@@ -464,7 +494,7 @@ mod local23 {
             else{ensure!(a["rejected"].as_u64()==Some(0)&&a["stale"].as_u64()==Some(0),"calibration share rejected/stale");}
         }
         let wall=measured.elapsed().as_secs_f64();
-        println!("[MINER_SUMMARY25] worker={id} backend={mode} fresh_jobs={ROUNDS} tiles={} accepted={accepted} rejected={rejected} stale={stale} gpu_TMAC_s={:.6} wall_TMAC_s={:.6} tiles_s={:.3} prepare_s={prepare:.6} verify_s={verify:.6} queue_wait_s={queue_wait:.6} scan_wall_s={scan_wall:.6} wall_s={wall:.6} gpu_scan_duty_pct={:.3} scope=local_share_test_no_block_submission",ROUNDS*8000,mac*ROUNDS as f64/gpu/1e12,mac*ROUNDS as f64/wall/1e12,8000.0*ROUNDS as f64/wall,100.0*gpu/wall);
+        println!("[MINER_SUMMARY26] worker={id} backend={mode} fresh_jobs={ROUNDS} tiles={} accepted={accepted} rejected={rejected} stale={stale} gpu_TMAC_s={:.6} wall_TMAC_s={:.6} tiles_s={:.3} prepare_s={prepare:.6} verify_s={verify:.6} queue_wait_s={queue_wait:.6} scan_wall_s={scan_wall:.6} wall_s={wall:.6} gpu_scan_duty_pct={:.3} scope=local_share_test_no_block_submission",ROUNDS*production::TILES,mac*ROUNDS as f64/gpu/1e12,mac*ROUNDS as f64/wall/1e12,production::TILES as f64*ROUNDS as f64/wall,100.0*gpu/wall);
         ensure!(rejected==0&&stale==0,"rejected or stale shares");Ok(())
     }
     pub fn run(config:&Path,root:&Path,engine:&Path)->Result<()>{
@@ -478,7 +508,7 @@ mod local23 {
         let ids:Vec<i32>=list.lines().filter_map(|x|x.strip_prefix("GPU23 ordinal=")).filter_map(|x|x.split_whitespace().next()?.parse().ok()).collect();
         ensure!(!ids.is_empty(),"no supported SM89/SM120 GPU");
         let listener=TcpListener::bind("127.0.0.1:3333").context("cannot bind local pool port 3333")?;
-        println!("[POOL_LISTEN] 127.0.0.1:3333 protocol=local-v25-jsonl prefetch=2 async_verify=1 persistent_gpu=1 rounds_per_gpu={ROUNDS} calibration=1");
+        println!("[POOL_LISTEN] 127.0.0.1:3333 protocol=local-v26-jsonl prefetch=2 async_verify=1 persistent_gpu=1 single_context=1 rounds_per_gpu={ROUNDS} calibration=1");
         let mut pairs=Vec::new();
         for id in ids{
             let client=TcpStream::connect("127.0.0.1:3333")?;
@@ -489,9 +519,11 @@ mod local23 {
         std::thread::scope(|scope|->Result<()>{
             let mut handles=Vec::new();
             for (id,client,srv) in pairs{
-                let n=node.clone();let dir=root.to_path_buf();let eng=engine.to_path_buf();let prep_eng=eng.clone();
-                handles.push(scope.spawn(move||server(srv,n,dir,id,prep_eng)));
-                handles.push(scope.spawn(move||worker(client,eng,id)));
+                let n=node.clone();let dir=root.to_path_buf();
+                let gpu=std::sync::Arc::new(std::sync::Mutex::new(Child25::new(engine,"--gpu-loop26",id)?));
+                let prep=gpu.clone();
+                handles.push(scope.spawn(move||server(srv,n,dir,id,prep)));
+                handles.push(scope.spawn(move||worker(client,gpu,id)));
             }
             let mut ok=true;
             for x in handles{

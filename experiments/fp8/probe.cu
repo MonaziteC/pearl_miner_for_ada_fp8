@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <algorithm>
 #include <memory>
+#include <cmath>
 #include <iostream>
 #ifdef _WIN32
 #include <io.h>
@@ -1144,12 +1145,91 @@ static int noise_loop25(int dev){
         std::fprintf(stderr,"[NOISE25_GPU] device=%d rows=%u cols=%d cached_F=%d exact_samples=64 PASS\n",dev,m,n,int(cached));
     }
 }
+__host__ __device__ inline uint8_t encode_fp8_host26(uint32_t u){
+    uint32_t bits=u&0x7fffffffu,sign=(u>>24)&128;int e=int(bits>>23)-127;uint32_t mag;
+    if(e< -6){
+#ifdef __CUDA_ARCH__
+        mag=__float2uint_rn(__uint_as_float(bits)*512.0f);
+#else
+        float v;std::memcpy(&v,&bits,4);mag=uint32_t(std::nearbyint(v*512.0f));
+#endif
+    }else{
+        uint32_t exp=e+7,mant=(bits&0x7fffff)>>20,rem=bits&0xfffff;
+        if(rem>0x80000u||(rem==0x80000u&&(mant&1))){if(++mant==8){mant=0;++exp;}}
+        mag=(exp>15||(exp==15&&mant>=7))?126:((exp<<3)|mant);
+    }return uint8_t(sign|mag);
+}
+__global__ void quant26(const uint8_t* raw,const uint32_t* row,const uint32_t* noise,uint8_t* out,int m,int n){
+    size_t g=size_t(blockIdx.x)*blockDim.x+threadIdx.x;if(g>=size_t(m)*n/4)return;
+    size_t i=g*4,r=i/n;float a=__uint_as_float(row[r*3]),b=__uint_as_float(row[r*3+1]);uint32_t meta=row[r*3+2];
+    float z[4];uint8_t q[4];
+#pragma unroll
+    for(int j=0;j<4;++j){z[j]=__fmaf_rn(b,__uint_as_float(noise[i+j]),__fmul_rn(a,float(int8_t(raw[i+j]))));q[j]=encode_fp8_host26(__float_as_uint(z[j]));}
+    bool coin=((__float_as_uint(z[0])>>8)&127)<112;
+#pragma unroll
+    for(int j=0;j<4;++j)out[i+j]=(coin&&(q[j]&127)<(meta&255))?uint8_t((q[j]&128)|((meta>>8)<<3)|(q[j]&7)|1):q[j];
+}
+static int gpu_loop26(int dev){
+#ifdef _WIN32
+    _setmode(_fileno(stdin),_O_BINARY);_setmode(_fileno(stdout),_O_BINARY);
+#endif
+    ck(cudaSetDevice(dev));cudaDeviceProp prop{};ck(cudaGetDeviceProperties(&prop,dev));
+    const int maxm=10240,n=4096;bool native=prop.major==12;
+    Buffer<uint8_t> a(maxm*32),b(n*32),ad(maxm*32*5),bd(n*32*5),lut(256*5);
+    Buffer<uint8_t> raw(size_t(maxm)*n),quant(size_t(maxm)*n);Buffer<uint32_t> rows(size_t(maxm)*3);
+    Buffer<Meta15> am(maxm),bm(n);Buffer<uint32_t> out(size_t(maxm)*n);
+    auto table=toom_table14<64>();ck(cudaMemcpy(lut.p,table.data(),table.size(),cudaMemcpyHostToDevice));
+    std::vector<uint8_t> ea(maxm*32),fb(n*32),last_f;
+    std::vector<uint8_t> hr(size_t(maxm)*n),hq(size_t(maxm)*n);std::vector<uint32_t> meta(size_t(maxm)*3);
+    std::string mode="AUTO";char cmd[32768];
+    std::fprintf(stderr,"[GPU_CONTEXT26] device=%d single_context=1\n",dev);
+    while(std::fgets(cmd,sizeof(cmd),stdin)){
+        std::string line(cmd);while(!line.empty()&&(line.back()=='\n'||line.back()=='\r'))line.pop_back();
+        if(line=="STOP")return 0;
+        if(line.rfind("S ",0)==0){
+            std::string dir=line.substr(2);int rc=production_scan21(dir,false,dir,dev,mode);if(rc)return rc;
+            std::ifstream in(dir+"/worker-stats.txt");if(!(in>>mode))throw std::runtime_error("worker stats missing");
+            std::printf("[GPU_DONE25] %s\n",mode.c_str());continue;
+        }
+        if(line.rfind("Q ",0)!=0)throw std::runtime_error("bad GPU26 command");
+        uint32_t m=std::stoul(line.substr(2));size_t cells=size_t(m)*n;
+        if(!m||m>uint32_t(maxm)||m%16)throw std::runtime_error("noise shape");
+        if(std::fread(ea.data(),1,m*32,stdin)!=m*32||std::fread(fb.data(),1,n*32,stdin)!=n*32)throw std::runtime_error("noise input truncated");
+        if(std::fread(hr.data(),1,cells,stdin)!=cells||std::fread(meta.data(),4,m*3,stdin)!=m*3)throw std::runtime_error("quant input truncated");
+        ck(cudaMemcpy(raw.p,hr.data(),cells,cudaMemcpyHostToDevice));ck(cudaMemcpy(rows.p,meta.data(),m*12,cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(a.p,ea.data(),m*32,cudaMemcpyHostToDevice));
+        bool cached=last_f==fb;
+        if(!cached){ck(cudaMemcpy(b.p,fb.data(),n*32,cudaMemcpyHostToDevice));last_f=fb;}
+        if(native){
+            native_kernel<<<(m/16)*(n/8),32>>>(a.p,b.p,out.p,m,n,32,32);
+        }else{
+            encode15<5,2,16><<<(m*32+127)/128,128>>>(a.p,lut.p,ad.p,am.p,m,32);
+            if(!cached)encode15<5,2,8><<<(n*32+127)/128,128>>>(b.p,lut.p,bd.p,bm.p,n,32);
+            kernel15<4,64,1,1,2,0,true,true,false><<<((m/16)*(n/8)+3)/4,128>>>(a.p,b.p,ad.p,bd.p,am.p,bm.p,out.p,m,n,32,nullptr);
+        }
+        ck(cudaGetLastError());quant26<<<(cells/4+255)/256,256>>>(raw.p,rows.p,out.p,quant.p,m,n);ck(cudaGetLastError());
+        ck(cudaMemcpy(hq.data(),quant.p,cells,cudaMemcpyDeviceToHost));
+        // Check 64 cells against independent scalar exact noise and host FP8 rounding.
+        for(int z=0;z<16;++z){
+            size_t i=(size_t(z)*(cells/4-1)/15)*4,r=i/n;float av,bv;std::memcpy(&av,&meta[r*3],4);std::memcpy(&bv,&meta[r*3+1],4);
+            float f[4];for(int j=0;j<4;++j){uint32_t u=dot(ea.data()+r*32,fb.data()+((i+j)%n)*32,32);float v;std::memcpy(&v,&u,4);f[j]=std::fma(bv,v,av*float(int8_t(hr[i+j])));}
+            uint32_t cb;std::memcpy(&cb,&f[0],4);bool coin=((cb>>8)&127)<112;
+            for(int j=0;j<4;++j){uint32_t u;std::memcpy(&u,&f[j],4);uint8_t q=encode_fp8_host26(u);uint32_t mt=meta[r*3+2];
+                uint8_t want=(coin&&(q&127)<(mt&255))?uint8_t((q&128)|((mt>>8)<<3)|(q&7)|1):q;
+                if(want!=hq[i+j])throw std::runtime_error("GPU quant26 exact sample mismatch");}
+        }
+        if(std::fwrite(hq.data(),1,cells,stdout)!=cells||std::fflush(stdout))throw std::runtime_error("quant26 output failed");
+        std::fprintf(stderr,"[QUANT26_GPU] device=%d rows=%u cols=%d cached_F=%d exact_cells=64 PASS\n",dev,m,n,int(cached));
+    }return 0;
+}
+
 #endif
 
 int main(int argc,char** argv){
  std::setvbuf(stdout,nullptr,_IONBF,0);std::setvbuf(stderr,nullptr,_IONBF,0);
  try{
 #ifdef PEARL_SCAN21
+    if(argc==3&&std::string(argv[1])=="--gpu-loop26")return gpu_loop26(std::stoi(argv[2]));
     if(argc==3&&std::string(argv[1])=="--noise-loop25")return noise_loop25(std::stoi(argv[2]));
     if(argc==3&&std::string(argv[1])=="--scan-loop25"){
         int dev=std::stoi(argv[2]);std::string dir,mode="AUTO";

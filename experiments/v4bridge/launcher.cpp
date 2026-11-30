@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <stdexcept>
 #include <algorithm>
+#include <fstream>
 namespace fs=std::filesystem;
 struct Handle{
     HANDLE v=INVALID_HANDLE_VALUE;
@@ -81,6 +82,29 @@ static void telemetry(Log& log,const char* phase){
 }
 
 
+
+struct ContinuousTelemetry26{
+    Handle proc;fs::path path;
+    explicit ContinuousTelemetry26(const fs::path& folder){
+        wchar_t sys[MAX_PATH];UINT n=GetSystemDirectoryW(sys,MAX_PATH);
+        fs::path exe=n&&n<MAX_PATH?fs::path(sys)/L"nvidia-smi.exe":fs::path();
+        if(!fs::is_regular_file(exe)){wchar_t pf[32768];DWORD k=GetEnvironmentVariableW(L"ProgramFiles",pf,32768);if(k&&k<32768)exe=fs::path(pf)/L"NVIDIA Corporation"/L"NVSMI"/L"nvidia-smi.exe";}
+        if(!fs::is_regular_file(exe))return;
+        path=folder/"telemetry.csv";SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
+        Handle output(CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&sa,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
+        Handle input(CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
+        if(output.v==INVALID_HANDLE_VALUE||input.v==INVALID_HANDLE_VALUE)return;
+        std::wstring cmd=quote(exe.wstring())+L" --query-gpu=timestamp,index,pstate,clocks.current.graphics,clocks.current.memory,temperature.gpu,power.draw,utilization.gpu,memory.used --format=csv,noheader,nounits --loop-ms=250";
+        std::vector<wchar_t> buf(cmd.begin(),cmd.end());buf.push_back(0);
+        STARTUPINFOW si{};si.cb=sizeof(si);si.dwFlags=STARTF_USESTDHANDLES;si.hStdInput=input.v;si.hStdOutput=output.v;si.hStdError=output.v;
+        PROCESS_INFORMATION pi{};if(CreateProcessW(exe.c_str(),buf.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)){proc.v=pi.hProcess;CloseHandle(pi.hThread);}
+    }
+    void stop(){if(proc.v!=INVALID_HANDLE_VALUE){TerminateProcess(proc.v,0);WaitForSingleObject(proc.v,5000);proc.close();}}
+    void append(Log& log){stop();log.line("[TELEMETRY26] timestamp,index,pstate,graphics_MHz,memory_MHz,temp_C,power_W,util_pct,mem_MiB (250ms samples)");
+        std::ifstream f(path,std::ios::binary);std::string line;while(std::getline(f,line))log.line(line);log.line("[TELEMETRY26_END]");}
+    ~ContinuousTelemetry26(){stop();}
+};
+
 static fs::path node_config23(const fs::path& root){
     for(const auto& path: {root/L"regtest.conf",root.parent_path()/L"Pearl-Regtest"/L"regtest.conf",fs::path(L"D:\\Pearl-Regtest\\regtest.conf"),fs::path(L"C:\\Pearl-Regtest\\regtest.conf")})
         if(fs::is_regular_file(path))return fs::absolute(path);
@@ -107,7 +131,7 @@ static int execute(bool selftest){
     Log log(logfile);
     bool ok=false;
     try{
-        log.line("Pearl V4 Local Miner 0.25 - one-click edition");
+        log.line("Pearl V4 Local Miner 0.26 - one-click edition");
         log.line("[RUN] "+std::string(stamp));
         log.line("[LOG] "+logfile.generic_string());
         if(!fs::is_regular_file("fp8-engine.exe")||!fs::is_regular_file("v4-official.exe")||
@@ -120,7 +144,9 @@ static int execute(bool selftest){
             auto cfg=node_config23(root);
             log.line("[STAGE] Start local TCP pool and both GPU workers, using live Regtest node.");
             telemetry(log,"BEFORE_GPU");
+            ContinuousTelemetry26 monitor(folder);
             DWORD status=run(log,root/L"v4-official.exe",{L"local-run",cfg.wstring(),folder.generic_wstring(),(root/L"fp8-engine.exe").wstring()});
+            monitor.append(log);
             telemetry(log,"AFTER_GPU");
             ok=status==0;
         }
