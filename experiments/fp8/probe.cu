@@ -274,6 +274,106 @@ __global__ void int8_split_kernel(const uint8_t* a,const uint8_t* b,const uint8_
     for(int q=0;q<4;++q)out[i+(q>=2?8*n:0)+(q&1)]=(prev[q]&0x7fffffffu)?prev[q]:0u;
 }
 
+
+// Radix 64 covers all finite E4M3 fixed-point integers in three digits.
+// Same-sign digits have magnitude <=63, so pair sums fit signed INT8.
+// Three diagonal products and three pair-sum products reconstruct all
+// cross terms without the original nine MMA instructions.
+static std::vector<uint8_t> digits6(const std::vector<uint8_t>& in){
+    std::vector<uint8_t> out(in.size()*6);
+    for(size_t i=0;i<in.size();++i){
+        int v=fixed_fp8(in[i]),mag=v<0?-v:v,sign=v<0?-1:1;
+        int d[3]={sign*(mag&63),sign*((mag>>6)&63),sign*((mag>>12)&63)};
+        const int q[6]={d[0],d[1],d[2],d[0]+d[1],d[0]+d[2],d[1]+d[2]};
+        for(int j=0;j<6;++j)out[size_t(j)*in.size()+i]=uint8_t(q[j]);
+    }
+    return out;
+}
+HD inline int64_t weight6(int j){
+    // P01 - P0 - P1, P02 - P0 - P2, P12 - P1 - P2.
+    const int64_t w[6]={1-64-4096,4096-64-262144,16777216-4096-262144,64,4096,262144};
+    return w[j];
+}
+static bool check6_cpu(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,int m,int n,int k){
+    auto ad=digits6(a),bd=digits6(b);
+    auto signed_byte=[](uint8_t v){return int(v)-(v>=128?256:0);};
+    for(int r=0;r<m;++r)for(int c=0;c<n;++c)for(int s=0;s<k;s+=32){
+        int64_t raw=0,split=0;
+        for(int i=0;i<32;++i)raw+=int64_t(fixed_fp8(a[r*k+s+i]))*fixed_fp8(b[c*k+s+i]);
+        for(int j=0;j<6;++j){
+            int32_t d=0;
+            for(int i=0;i<32;++i)d+=signed_byte(ad[size_t(j)*a.size()+r*k+s+i])*signed_byte(bd[size_t(j)*b.size()+c*k+s+i]);
+            split+=int64_t(d)*weight6(j);
+        }
+        if(raw!=split)return false;
+    }
+    return true;
+}
+__global__ void int8_six_kernel(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
+                                uint32_t* out,int m,int n,int k,int stride){
+    int lane=threadIdx.x&31,g=lane>>2,t=lane&3;
+    int tile=blockIdx.x*4+threadIdx.x/32;
+    if(tile>=(m/16)*(n/8))return;
+    int r=(tile/(n/8))*16,col=(tile%(n/8))*8;
+    uint32_t prev[4]={};
+    for(int s=0;s<k;s+=32){
+        int64_t raw[4]={};
+#pragma unroll
+        for(int j=0;j<6;++j){
+            const uint8_t* a0=ad+(size_t(j)*m+r+g)*stride+s+4*t;
+            const uint8_t* a1=a0+8*stride;
+            const uint8_t* b0=bd+(size_t(j)*n+col+g)*stride+s+4*t;
+            uint32_t x0=load4(a0),x1=load4(a1),x2=load4(a0+16),x3=load4(a1+16);
+            uint32_t y0=load4(b0),y1=load4(b0+16);
+            int32_t d0=0,d1=0,d2=0,d3=0;
+            asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
+                : "+r"(d0),"+r"(d1),"+r"(d2),"+r"(d3)
+                : "r"(x0),"r"(x1),"r"(x2),"r"(x3),"r"(y0),"r"(y1));
+            const int64_t w=weight6(j);
+            raw[0]+=int64_t(d0)*w;raw[1]+=int64_t(d1)*w;raw[2]+=int64_t(d2)*w;raw[3]+=int64_t(d3)*w;
+        }
+#pragma unroll
+        for(int q=0;q<4;++q){
+            int row=r+g+(q>=2?8:0),c=col+2*t+(q&1);
+            prev[q]=replay_raw(a+size_t(row)*stride+s,b+size_t(c)*stride+s,prev[q],raw[q]);
+        }
+    }
+    int i=(r+g)*n+col+2*t;
+#pragma unroll
+    for(int q=0;q<4;++q)out[i+(q>=2?8*n:0)+(q&1)]=(prev[q]&0x7fffffffu)?prev[q]:0u;
+}
+// S lanes cooperate per output; retain products in registers between anchor
+// search and alignment. The tested matrix sizes have complete warps.
+template<int S> __global__ void subgroup_exact_kernel(const uint8_t* a,const uint8_t* b,uint32_t* out,int m,int n,int k,int stride){
+    const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+    const int id=tid/S,lane=threadIdx.x&(S-1);
+    const bool valid=id<m*n;
+    const uint8_t* ar=a+size_t(valid?id/n:0)*stride;
+    const uint8_t* br=b+size_t(valid?id%n:0)*stride;
+    uint32_t prev=0;
+    for(int s=0;s<k;s+=32){
+        Term c=carry(prev),v[32/S];
+        int anchor=c.sig?c.exp:-139;
+#pragma unroll
+        for(int i=0;i<32/S;++i){
+            v[i]=product(ar[s+i*S+lane],br[s+i*S+lane]);
+            if(v[i].sig&&v[i].exp>anchor)anchor=v[i].exp;
+        }
+#pragma unroll
+        for(int d=S/2;d;d>>=1){
+            int x=__shfl_xor_sync(0xffffffffu,anchor,d,S);
+            anchor=anchor>x?anchor:x;
+        }
+        long long sum=lane==0?aligned(c,anchor):0;
+#pragma unroll
+        for(int i=0;i<32/S;++i)sum+=aligned(v[i],anchor);
+#pragma unroll
+        for(int d=S/2;d;d>>=1)sum+=__shfl_xor_sync(0xffffffffu,sum,d,S);
+        prev=finish_window(sum,anchor);
+    }
+    if(valid&&lane==0)out[id]=(prev&0x7fffffffu)?prev:0u;
+}
+
 // ---- BLAKE3 single-block keyed compression ----
 inline uint32_t rotr(uint32_t x, int n) { return ((x >> n) | (x << (32 - n))); }
 inline void G(uint32_t *s, int a, int b, int c, int d, uint32_t mx, uint32_t my) {
@@ -349,7 +449,7 @@ int main(int argc,char** argv){
     constexpr int M=160,N=256,K=1024;
     auto a=read(dir+"/a.bin",M*K),b=read(dir+"/b.bin",N*K),key=read(dir+"/jkey.bin",32),want=read(dir+"/tickets.bin",80*32);
     for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8 input");
-    std::printf("[VERSION] alpha=0.3 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
+    std::printf("[VERSION] alpha=0.4 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
     const int ks[]={32,128,1024}; std::vector<uint32_t> ref[3];
     for(int z=0;z<3;++z){
         int k=ks[z];ref[z].resize(M*N);auto t=std::chrono::steady_clock::now();
@@ -381,7 +481,10 @@ int main(int argc,char** argv){
         stress_bad+=split_dot_cpu(sa.data()+r*SK,sb.data()+c*SK,SK)!=sr[r*SN+c];
     }
     std::printf("[GATE] CPU_SPLIT_STRESS match=%zu/%d %s\n",sr.size()-stress_bad,SM*SN,stress_bad?"FAIL":"PASS");
-    if(stress_bad)return 4;if(cpu_only)return 0;
+    if(stress_bad)return 4;
+    bool six_ok=check6_cpu(sa,sb,SM,SN,SK);
+    std::printf("[GATE] CPU_RADIX64_SIX_RAW groups=%d %s\n",SM*SN*(SK/32),six_ok?"PASS":"FAIL");
+    if(!six_ok)return 4;if(cpu_only)return 0;
     int count=0;ck(cudaGetDeviceCount(&count));int tested=0;bool fail=false;
     for(int dev=0;dev<count;++dev){
         cudaDeviceProp p{};ck(cudaGetDeviceProperties(&p,dev));
@@ -415,9 +518,26 @@ int main(int argc,char** argv){
         size_t stress_gpu_bad=compare(sg,sr,"INT8_SPLIT_STRESS",dev,SK,SN);
         std::printf("[GATE] device=%d INT8_SPLIT_STRESS match=%zu/%d %s\n",dev,sg.size()-stress_gpu_bad,SM*SN,stress_gpu_bad?"FAIL":"PASS");
         if(stress_gpu_bad)fail=true;
+        auto a6=digits6(a),b6=digits6(b),sa6=digits6(sa),sb6=digits6(sb);
+        Buffer<uint8_t> da6(a6.size()),db6(b6.size()),dsa6(sa6.size()),dsb6(sb6.size());
+        ck(cudaMemcpy(da6.p,a6.data(),a6.size(),cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(db6.p,b6.data(),b6.size(),cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(dsa6.p,sa6.data(),sa6.size(),cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(dsb6.p,sb6.data(),sb6.size(),cudaMemcpyHostToDevice));
+        for(int t=0;t<3;++t){
+            const char* stress_names[]={"INT8_SIX_MMA","SUBGROUP4_EXACT","SUBGROUP8_EXACT"};
+            if(t==0)int8_six_kernel<<<((SM/16)*(SN/8)+3)/4,128>>>(dsa.p,dsb.p,dsa6.p,dsb6.p,dsout.p,SM,SN,SK,SK);
+            if(t==1)subgroup_exact_kernel<4><<<(SM*SN*4+127)/128,128>>>(dsa.p,dsb.p,dsout.p,SM,SN,SK,SK);
+            if(t==2)subgroup_exact_kernel<8><<<(SM*SN*8+127)/128,128>>>(dsa.p,dsb.p,dsout.p,SM,SN,SK,SK);
+            ck(cudaGetLastError());ck(cudaDeviceSynchronize());
+            ck(cudaMemcpy(sg.data(),dsout.p,sg.size()*4,cudaMemcpyDeviceToHost));
+            size_t bad=compare(sg,sr,stress_names[t],dev,SK,SN);
+            std::printf("[GATE] device=%d %s_STRESS match=%zu/%d %s\n",dev,stress_names[t],sg.size()-bad,SM*SN,bad?"FAIL":"PASS");
+            if(bad)fail=true;
+        }
         Timer timer;std::vector<uint32_t> got(M*N);
-        for(int z=0;z<3;++z)for(int mode=0;mode<6;++mode){
-            int k=ks[z];const char* names[]={"CUDA_B200_EXACT","NATIVE_FP8","FP16_CHAIN","FP16_GROUP_RTZ","CUDA_B200_WARP_EXACT","INT8_SPLIT_CORRECTED"};
+        for(int z=0;z<3;++z)for(int mode=0;mode<9;++mode){
+            int k=ks[z];const char* names[]={"CUDA_B200_EXACT","NATIVE_FP8","FP16_CHAIN","FP16_GROUP_RTZ","CUDA_B200_WARP_EXACT","INT8_SPLIT_CORRECTED","INT8_SIX_MMA","SUBGROUP4_EXACT","SUBGROUP8_EXACT"};
             const char* name=names[mode];
             auto launch=[&](){
                 switch(mode){
@@ -427,6 +547,9 @@ int main(int argc,char** argv){
                     case 3:half_kernel<true><<<((M/16)*(N/8)+3)/4,128>>>(dha.p,dhb.p,dc.p,M,N,k,K);break;
                     case 4:warp_exact_kernel<<<(M*N+3)/4,128>>>(da.p,db.p,dc.p,M,N,k,K);break;
                     case 5:int8_split_kernel<<<((M/16)*(N/8)+3)/4,128>>>(da.p,db.p,dia.p,dib.p,dc.p,M,N,k,K);break;
+                    case 6:int8_six_kernel<<<((M/16)*(N/8)+3)/4,128>>>(da.p,db.p,da6.p,db6.p,dc.p,M,N,k,K);break;
+                    case 7:subgroup_exact_kernel<4><<<(M*N*4+127)/128,128>>>(da.p,db.p,dc.p,M,N,k,K);break;
+                    case 8:subgroup_exact_kernel<8><<<(M*N*8+127)/128,128>>>(da.p,db.p,dc.p,M,N,k,K);break;
                 }
                 ck(cudaGetLastError());
             };
@@ -443,7 +566,7 @@ int main(int argc,char** argv){
             ck(cudaMemcpy(got.data(),dc.p,got.size()*sizeof(uint32_t),cudaMemcpyDeviceToHost));
             size_t bad=compare(got,ref[z],name,dev,k,N);
             size_t badtickets=z==2?tickets(got,key,want,M,N):0;
-            bool must_match=mode==0||mode==4||mode==5||(mode==1&&p.major==12);
+            bool must_match=mode==0||mode>=4||(mode==1&&p.major==12);
             if(must_match&&(bad||badtickets))fail=true;
             std::printf("[SUMMARY] device=%d backend=%s K=%d match=%zu/%d mismatch=%zu ms=%.6f TMAC_s=%.6f tickets_bad=%zu tickets_checked=%d status=%s\n",
                 dev,name,k,got.size()-bad,M*N,bad,ms,double(M)*N*k/(double(ms)*1e9),badtickets,z==2?80:0,(bad||badtickets)?(must_match?"FAIL":"EXPECTED_OR_DIAGNOSTIC_MISMATCH"):"PASS");

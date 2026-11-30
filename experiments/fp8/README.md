@@ -20,3 +20,7 @@ Adds two experimental FP16 Tensor Core probes: chained m16n8k16 and reset-per-32
 ## Alpha 0.3
 
 Adds INT8_SPLIT_CORRECTED: signed radix-128 decomposition of exact E4M3 fixed-point operands, nine INT8 MMA operations per rank-32 group, exact 64-bit reconstruction, signed per-product residue removal, then B200 carry alignment/normalization. This is an experimental correctness-first Tensor Core path; the nine MMA operations and scalar correction may be slower than the warp baseline. CPU gate checks independent algebraic reconstruction against original replay on all three fixture prefixes and a seeded full-range finite-code stress matrix. GPU gate requires bit-exact stress results as well as the original 80 fixture tickets. Conversion is outside timed kernels; no claim of mining performance or complete V4 verification.
+
+## Alpha 0.4
+
+Adds exact radix-64 six-MMA cross-term reconstruction (three diagonal and three pair-sum MMAs). The pair sums fit signed INT8, including all finite E4M3 magnitudes. CPU checks all 32768 rank-32 raw stress dots before GPU runs. Adds two subgroup exact kernels (4 and 8 lanes per output), retaining decoded products between anchor reduction and alignment. All three new paths must pass stress and original fixture/ticket gates. Keeps Alpha 0.3 backends for direct comparison. Six prepacked planes rather than three increase input bandwidth; correction is unchanged, so a speedup is not guaranteed. All timings remain small-matrix kernel-only measurements.
