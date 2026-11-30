@@ -1,0 +1,45 @@
+name: Ada FP8 offline probe
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'experiments/fp8/**'
+      - '.github/workflows/ada-fp8-probe.yml'
+      - 'testdata/fp8/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Compile SM89 and SM120 offline probe
+        shell: pwsh
+        run: |
+          nvcc --version
+          New-Item -ItemType Directory -Force dist | Out-Null
+          nvcc -O3 -std=c++17 -cudart static -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 experiments/fp8/probe.cu -o dist/fp8-probe.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item testdata dist/testdata -Recurse
+      - name: CPU gate against upstream tickets (no GPU required)
+        shell: pwsh
+        run: |
+          Push-Location dist
+          ./fp8-probe.exe --cpu-only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fp8-probe-windows-alpha01
+          path: dist/
+          if-no-files-found: error
