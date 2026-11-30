@@ -164,6 +164,116 @@ __global__ void warp_exact_kernel(const uint8_t* a,const uint8_t* b,uint32_t* ou
     if(!lane)out[id]=(prev&0x7fffffffu)?prev:0u;
 }
 
+
+// Every finite E4M3 value is an integer times 2^-9. Three signed
+// radix-128 digits cover its entire range (max magnitude 229376).
+HD inline int fixed_fp8(uint8_t x){
+    int e=(x>>3)&15, m=(x&7)+(e?8:0);
+    int mag=m<<((e?e:1)-1);
+    return (x&128)?-mag:mag;
+}
+HD inline uint32_t finish_window(int64_t sum,int anchor){
+    if(!sum)return 0;
+    uint32_t sign=sum<0?0x80000000u:0;
+    uint32_t sig=uint32_t(sum<0?-sum:sum);
+    if(!sig)return sign;
+    int w=bits(sig),e=anchor+w-26;
+    sig=w>26?sig>>(w-26):sig<<(26-w);
+    if(e< -126){int d=-126-e;sig=d>=32?0:sig>>d;e=-126;}
+    sig>>=2;
+    if(!sig)return sign;
+    return sign|((unsigned(e+127-((sig&0x800000u)?0:1))&255u)<<23)|(sig&0x7fffffu);
+}
+// Raw exact integer dot uses units 2^-18; B200 alignment grid is
+// 2^(anchor-25). Subtract SIGNED discarded residues BEFORE scaling.
+// Merely shifting the dot sum is not equivalent to per-term truncation.
+HD inline uint32_t replay_raw(const uint8_t* a,const uint8_t* b,uint32_t prev,int64_t raw){
+    Term c=carry(prev);
+    int anchor=c.sig?c.exp:-139;
+    for(int i=0;i<32;++i){Term t=product(a[i],b[i]);if(t.sig&&t.exp>anchor)anchor=t.exp;}
+    if(anchor==-139)return 0;
+    int sh=anchor-7;
+    int64_t sum=0;
+    if(sh>0){
+        // With finite E4M3 and the bounded K in this experiment sh is <= 21.
+        uint64_t mask=(uint64_t(1)<<sh)-1;
+        int64_t residues=0;
+        for(int i=0;i<32;++i){
+            Term t=product(a[i],b[i]);
+            int pos=t.exp+12; // fixed product = (sig >> 17) * 2^(exp + 12)
+            if(t.sig&&pos<sh){
+                uint64_t v=(uint64_t(t.sig>>17)<<pos)&mask;
+                residues+=t.neg?-int64_t(v):int64_t(v);
+            }
+        }
+        sum=(raw-residues)/int64_t(uint64_t(1)<<sh);
+    }else{
+        sum=raw*int64_t(uint64_t(1)<<(-sh));
+    }
+    return finish_window(sum+aligned(c,anchor),anchor);
+}
+HD inline uint32_t split_dot_cpu(const uint8_t* a,const uint8_t* b,int k){
+    uint32_t c=0;
+    for(int s=0;s<k;s+=32){
+        int64_t raw=0;
+        for(int i=0;i<32;++i)raw+=int64_t(fixed_fp8(a[s+i]))*fixed_fp8(b[s+i]);
+        c=replay_raw(a+s,b+s,c,raw);
+    }
+    return (c&0x7fffffffu)?c:0u;
+}
+static std::vector<uint8_t> digits(const std::vector<uint8_t>& in){
+    std::vector<uint8_t> out(in.size()*3);
+    for(size_t i=0;i<in.size();++i){
+        int v=fixed_fp8(in[i]),mag=v<0?-v:v;
+        for(int d=0;d<3;++d){
+            int x=(mag>>(7*d))&127;
+            out[size_t(d)*in.size()+i]=uint8_t(v<0?-x:x);
+        }
+    }
+    return out;
+}
+__global__ void int8_split_kernel(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
+                                  uint32_t* out,int m,int n,int k,int stride){
+    int lane=threadIdx.x&31,g=lane>>2,t=lane&3;
+    int tile=blockIdx.x*4+threadIdx.x/32;
+    if(tile>=(m/16)*(n/8))return;
+    int r=(tile/(n/8))*16,col=(tile%(n/8))*8;
+    uint32_t prev[4]={};
+    for(int s=0;s<k;s+=32){
+        uint32_t af[3][4],bf[3][2];
+#pragma unroll
+        for(int d=0;d<3;++d){
+            const uint8_t* a0=ad+(size_t(d)*m+r+g)*stride+s+4*t;
+            const uint8_t* a1=a0+8*stride;
+            const uint8_t* b0=bd+(size_t(d)*n+col+g)*stride+s+4*t;
+            af[d][0]=load4(a0);af[d][1]=load4(a1);af[d][2]=load4(a0+16);af[d][3]=load4(a1+16);
+            bf[d][0]=load4(b0);bf[d][1]=load4(b0+16);
+        }
+        int64_t raw[4]={};
+#pragma unroll
+        for(int i=0;i<3;++i){
+#pragma unroll
+            for(int j=0;j<3;++j){
+                int32_t d0=0,d1=0,d2=0,d3=0;
+                asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
+                : "+r"(d0),"+r"(d1),"+r"(d2),"+r"(d3)
+                : "r"(af[i][0]),"r"(af[i][1]),"r"(af[i][2]),"r"(af[i][3]),"r"(bf[j][0]),"r"(bf[j][1]));
+                const int64_t weight=int64_t(1)<<(7*(i+j));
+                raw[0]+=int64_t(d0)*weight;raw[1]+=int64_t(d1)*weight;
+                raw[2]+=int64_t(d2)*weight;raw[3]+=int64_t(d3)*weight;
+            }
+        }
+#pragma unroll
+        for(int q=0;q<4;++q){
+            int row=r+g+(q>=2?8:0),c=col+2*t+(q&1);
+            prev[q]=replay_raw(a+size_t(row)*stride+s,b+size_t(c)*stride+s,prev[q],raw[q]);
+        }
+    }
+    int i=(r+g)*n+col+2*t;
+#pragma unroll
+    for(int q=0;q<4;++q)out[i+(q>=2?8*n:0)+(q&1)]=(prev[q]&0x7fffffffu)?prev[q]:0u;
+}
+
 // ---- BLAKE3 single-block keyed compression ----
 inline uint32_t rotr(uint32_t x, int n) { return ((x >> n) | (x << (32 - n))); }
 inline void G(uint32_t *s, int a, int b, int c, int d, uint32_t mx, uint32_t my) {
@@ -239,7 +349,7 @@ int main(int argc,char** argv){
     constexpr int M=160,N=256,K=1024;
     auto a=read(dir+"/a.bin",M*K),b=read(dir+"/b.bin",N*K),key=read(dir+"/jkey.bin",32),want=read(dir+"/tickets.bin",80*32);
     for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8 input");
-    std::printf("[VERSION] alpha=0.2 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
+    std::printf("[VERSION] alpha=0.3 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
     const int ks[]={32,128,1024}; std::vector<uint32_t> ref[3];
     for(int z=0;z<3;++z){
         int k=ks[z];ref[z].resize(M*N);auto t=std::chrono::steady_clock::now();
@@ -249,7 +359,29 @@ int main(int argc,char** argv){
     }
     size_t tb=tickets(ref[2],key,want,M,N);
     std::printf("[GATE] CPU_B200 fixture_tickets=%zu/80 %s\n",80-tb,tb?"FAIL":"PASS");
-    if(tb)return 2;if(cpu_only)return 0;
+    if(tb)return 2;
+    // Independent algebraic replay vs the original per-product reference.
+    size_t split_bad=0;
+    for(int z=0;z<3;++z)for(int r=0;r<M;++r)for(int c=0;c<N;++c)
+        split_bad+=split_dot_cpu(a.data()+r*K,b.data()+c*K,ks[z])!=ref[z][r*N+c];
+    std::printf("[GATE] CPU_SPLIT_FIXTURE match=%zu/%d %s\n",size_t(3*M*N)-split_bad,3*M*N,split_bad?"FAIL":"PASS");
+    if(split_bad)return 4;
+    // Deterministic adversarial finite codes: include signed zero, subnormals,
+    // cancellation, and the full exponent range; zero carry-in.
+    uint32_t rng=0xa31f7d29u;
+    auto next=[&](){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;uint8_t x=uint8_t(rng);return uint8_t((x&127)==127?x^1:x);};
+    constexpr int SM=32,SN=32,SK=1024;
+    std::vector<uint8_t> sa(SM*SK),sb(SN*SK);
+    for(auto& x:sa)x=next();for(auto& x:sb)x=next();
+    for(int i=0;i<SK;++i){sa[i]=0x80;sa[SK+i]=0x01;sa[2*SK+i]=0x7e;sb[i]=(i&1)?0xfe:0x7e;sb[SK+i]=0x01;}
+    std::vector<uint32_t> sr(SM*SN);
+    size_t stress_bad=0;
+    for(int r=0;r<SM;++r)for(int c=0;c<SN;++c){
+        sr[r*SN+c]=dot(sa.data()+r*SK,sb.data()+c*SK,SK);
+        stress_bad+=split_dot_cpu(sa.data()+r*SK,sb.data()+c*SK,SK)!=sr[r*SN+c];
+    }
+    std::printf("[GATE] CPU_SPLIT_STRESS match=%zu/%d %s\n",sr.size()-stress_bad,SM*SN,stress_bad?"FAIL":"PASS");
+    if(stress_bad)return 4;if(cpu_only)return 0;
     int count=0;ck(cudaGetDeviceCount(&count));int tested=0;bool fail=false;
     for(int dev=0;dev<count;++dev){
         cudaDeviceProp p{};ck(cudaGetDeviceProperties(&p,dev));
@@ -264,9 +396,28 @@ int main(int argc,char** argv){
         Buffer<uint16_t> dha(ha.size()),dhb(hb.size());
         ck(cudaMemcpy(dha.p,ha.data(),ha.size()*2,cudaMemcpyHostToDevice));
         ck(cudaMemcpy(dhb.p,hb.data(),hb.size()*2,cudaMemcpyHostToDevice));
+        auto ida=digits(a),idb=digits(b);
+        Buffer<uint8_t> dia(ida.size()),dib(idb.size());
+        ck(cudaMemcpy(dia.p,ida.data(),ida.size(),cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(dib.p,idb.data(),idb.size(),cudaMemcpyHostToDevice));
+        // Keep the independent stress gate separate from measured fixture launches.
+        auto sia=digits(sa),sib=digits(sb);
+        Buffer<uint8_t> dsa(sa.size()),dsb(sb.size()),dsia(sia.size()),dsib(sib.size());
+        Buffer<uint32_t> dsout(SM*SN);
+        ck(cudaMemcpy(dsa.p,sa.data(),sa.size(),cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(dsb.p,sb.data(),sb.size(),cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(dsia.p,sia.data(),sia.size(),cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(dsib.p,sib.data(),sib.size(),cudaMemcpyHostToDevice));
+        int8_split_kernel<<<((SM/16)*(SN/8)+3)/4,128>>>(dsa.p,dsb.p,dsia.p,dsib.p,dsout.p,SM,SN,SK,SK);
+        ck(cudaGetLastError());ck(cudaDeviceSynchronize());
+        std::vector<uint32_t> sg(SM*SN);
+        ck(cudaMemcpy(sg.data(),dsout.p,sg.size()*4,cudaMemcpyDeviceToHost));
+        size_t stress_gpu_bad=compare(sg,sr,"INT8_SPLIT_STRESS",dev,SK,SN);
+        std::printf("[GATE] device=%d INT8_SPLIT_STRESS match=%zu/%d %s\n",dev,sg.size()-stress_gpu_bad,SM*SN,stress_gpu_bad?"FAIL":"PASS");
+        if(stress_gpu_bad)fail=true;
         Timer timer;std::vector<uint32_t> got(M*N);
-        for(int z=0;z<3;++z)for(int mode=0;mode<5;++mode){
-            int k=ks[z];const char* names[]={"CUDA_B200_EXACT","NATIVE_FP8","FP16_CHAIN","FP16_GROUP_RTZ","CUDA_B200_WARP_EXACT"};
+        for(int z=0;z<3;++z)for(int mode=0;mode<6;++mode){
+            int k=ks[z];const char* names[]={"CUDA_B200_EXACT","NATIVE_FP8","FP16_CHAIN","FP16_GROUP_RTZ","CUDA_B200_WARP_EXACT","INT8_SPLIT_CORRECTED"};
             const char* name=names[mode];
             auto launch=[&](){
                 switch(mode){
@@ -275,6 +426,7 @@ int main(int argc,char** argv){
                     case 2:half_kernel<false><<<((M/16)*(N/8)+3)/4,128>>>(dha.p,dhb.p,dc.p,M,N,k,K);break;
                     case 3:half_kernel<true><<<((M/16)*(N/8)+3)/4,128>>>(dha.p,dhb.p,dc.p,M,N,k,K);break;
                     case 4:warp_exact_kernel<<<(M*N+3)/4,128>>>(da.p,db.p,dc.p,M,N,k,K);break;
+                    case 5:int8_split_kernel<<<((M/16)*(N/8)+3)/4,128>>>(da.p,db.p,dia.p,dib.p,dc.p,M,N,k,K);break;
                 }
                 ck(cudaGetLastError());
             };
@@ -291,7 +443,7 @@ int main(int argc,char** argv){
             ck(cudaMemcpy(got.data(),dc.p,got.size()*sizeof(uint32_t),cudaMemcpyDeviceToHost));
             size_t bad=compare(got,ref[z],name,dev,k,N);
             size_t badtickets=z==2?tickets(got,key,want,M,N):0;
-            bool must_match=mode==0||mode==4||(mode==1&&p.major==12);
+            bool must_match=mode==0||mode==4||mode==5||(mode==1&&p.major==12);
             if(must_match&&(bad||badtickets))fail=true;
             std::printf("[SUMMARY] device=%d backend=%s K=%d match=%zu/%d mismatch=%zu ms=%.6f TMAC_s=%.6f tickets_bad=%zu tickets_checked=%d status=%s\n",
                 dev,name,k,got.size()-bad,M*N,bad,ms,double(M)*N*k/(double(ms)*1e9),badtickets,z==2?80:0,(bad||badtickets)?(must_match?"FAIL":"EXPECTED_OR_DIAGNOSTIC_MISMATCH"):"PASS");

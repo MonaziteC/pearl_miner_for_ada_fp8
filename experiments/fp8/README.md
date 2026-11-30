@@ -16,3 +16,7 @@ Next: add independent adversarial vectors and intermediate-prefix checks, then e
 ## Alpha 0.2
 
 Adds two experimental FP16 Tensor Core probes: chained m16n8k16 and reset-per-32 with FP32 RTZ promotion. These are diagnostic candidates, not presumed exact. FP8-to-half conversion is lossless and outside kernel timing. Adds warp-parallel exact integer replay as a mandatory correctness backend. Reports three batches (median and range) after warmup, with adaptive repetitions. Existing fixture/ticket gates are unchanged.
+
+## Alpha 0.3
+
+Adds INT8_SPLIT_CORRECTED: signed radix-128 decomposition of exact E4M3 fixed-point operands, nine INT8 MMA operations per rank-32 group, exact 64-bit reconstruction, signed per-product residue removal, then B200 carry alignment/normalization. This is an experimental correctness-first Tensor Core path; the nine MMA operations and scalar correction may be slower than the warp baseline. CPU gate checks independent algebraic reconstruction against original replay on all three fixture prefixes and a seeded full-range finite-code stress matrix. GPU gate requires bit-exact stress results as well as the original 80 fixture tickets. Conversion is outside timed kernels; no claim of mining performance or complete V4 verification.
