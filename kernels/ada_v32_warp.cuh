@@ -14,9 +14,46 @@ HD inline uint32_t xor32(uint32_t a,uint32_t b,uint32_t c){
     return a^b^c;
 #endif
 }
+HD inline uint32_t replay13_onehit(const uint8_t* a,const uint8_t* b,
+ const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw){
+    ProductPlanes pp=add_planes(ap,bp);if(!pp.nz)return prev;
+    Term ct=carry(prev);int anchor=plane_max(pp);
+    if(ct.sig&&ct.exp>anchor)anchor=ct.exp;
+    int sh=anchor-7;int64_t sum;
+    if(sh>0){
+        uint32_t mask=plane_lt(pp,anchor-5),low=(uint32_t(1)<<sh)-1;
+        int32_t res=0;
+        // The measured V32 warp histogram has a maximum of one residual
+        // candidate in 98.7% of replay calls. Handle that first candidate
+        // without a loop back-edge; retain the exact tail for rare >1 cases.
+        if(mask){
+            int i=first32(mask);mask&=mask-1;
+            Term t=product(a[i],b[i]);uint32_t z=((t.sig>>17)<<(t.exp+12))&low;
+            res+=t.neg?-int32_t(z):int32_t(z);
+        }
+        while(mask){
+            int i=first32(mask);mask&=mask-1;
+            Term t=product(a[i],b[i]);uint32_t z=((t.sig>>17)<<(t.exp+12))&low;
+            res+=t.neg?-int32_t(z):int32_t(z);
+        }
+        int64_t x=raw-res;
+#ifdef __CUDA_ARCH__
+        sum=x>>sh;
+#else
+        sum=x/(int64_t(1)<<sh);
+#endif
+    }else sum=raw*(int64_t(1)<<(-sh));
+#ifdef __CUDA_ARCH__
+    return finish_normal(sum+aligned(ct,anchor),anchor);
+#else
+    return finish_window(sum+aligned(ct,anchor),anchor);
+#endif
+}
+
 template<int MODE,bool PROFILE> HD inline uint32_t replay32(
  const uint8_t* a,const uint8_t* b,const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,WarpStats32& st){
-    if constexpr(MODE==2&&!PROFILE)return replay13(a,b,ap,bp,prev,raw);
+    if constexpr((MODE==2||MODE==4)&&!PROFILE)return replay13(a,b,ap,bp,prev,raw);
+    if constexpr((MODE==7||MODE==8)&&!PROFILE)return replay13_onehit(a,b,ap,bp,prev,raw);
     uint32_t active=ap.nz&bp.nz,pp[5],carrybit=0;
 #pragma unroll
     for(int j=0;j<4;++j){uint32_t x=ap.b[j],y=bp.b[j];pp[j]=xor32(x,y,carrybit);carrybit=maj32(x,y,carrybit);}
@@ -46,7 +83,7 @@ template<int MODE,bool PROFILE> HD inline uint32_t replay32(
         while(mask){
             int i=first32(mask);mask&=mask-1;
             uint8_t x=a[i],y=b[i];uint32_t z;
-            if constexpr(MODE==1||MODE==3){int u=fixed_fp8(x),v=fixed_fp8(y);z=(uint32_t(u<0?-u:u)*uint32_t(v<0?-v:v))&low;}
+            if constexpr(MODE==1||MODE==3||MODE==6){int u=fixed_fp8(x),v=fixed_fp8(y);z=(uint32_t(u<0?-u:u)*uint32_t(v<0?-v:v))&low;}
             else{Term t=product(x,y);z=((t.sig>>17)<<(t.exp+12))&low;}
             res+=((x^y)&128)?-int32_t(z):int32_t(z);
         }
@@ -153,21 +190,51 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             }}
         }
         __syncthreads();
-        if constexpr(MODE==2||MODE==3){
+        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8){
+            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8){
 #pragma unroll
-            for(int j=0;j<4;++j){
-                int64_t raw[4]={};
+                for(int j=0;j<4;j+=2){
+                    int64_t raw[2][4]={};
 #pragma unroll
-                for(int p=0;p<5;++p){
-                    auto af=adj_a8(&enc[p][wr*16+g][4*t],32);
-                    auto bf=adj_b8(&enc[p][AR+wc*32+j*8+g][4*t]);int d[4]={};adj_mma8(af,bf,d);
+                    for(int p=0;p<5;++p){
+                        // A fragment is invariant across adjacent output columns.
+                        // Load it once, then issue both B-side MMA operations.
+                        auto af=adj_a8(&enc[p][wr*16+g][4*t],32);
+                        auto bf0=adj_b8(&enc[p][AR+wc*32+j*8+g][4*t]);
+                        auto bf1=adj_b8(&enc[p][AR+wc*32+(j+1)*8+g][4*t]);
+                        int d0[4]={},d1[4]={};adj_mma8(af,bf0,d0);adj_mma8(af,bf1,d1);
 #pragma unroll
-                    for(int q=0;q<4;++q)raw[q]+=int64_t(d[q])*toom_weight14<64>(p);
+                        for(int q=0;q<4;++q){
+                            int w=toom_weight14<64>(p);
+                            raw[0][q]+=int64_t(d0[q])*w;
+                            raw[1][q]+=int64_t(d1[q])*w;
+                        }
+                    }
+#pragma unroll
+                    for(int q=0;q<4;++q){
+                        int row=wr*16+g+(q>=2?8:0);
+                        int col0=AR+wc*32+j*8+2*t+(q&1);
+                        int col1=AR+wc*32+(j+1)*8+2*t+(q&1);
+                        prev[j][q]=replay32<MODE,PROFILE>(src[row],src[col0],meta[row].p,meta[col0].p,prev[j][q],raw[0][q],local_stats);
+                        prev[j+1][q]=replay32<MODE,PROFILE>(src[row],src[col1],meta[row].p,meta[col1].p,prev[j+1][q],raw[1][q],local_stats);
+                    }
                 }
+            }else{
 #pragma unroll
-                for(int q=0;q<4;++q){
-                    int row=wr*16+g+(q>=2?8:0),col=AR+wc*32+j*8+2*t+(q&1);
-                    prev[j][q]=replay32<MODE,PROFILE>(src[row],src[col],meta[row].p,meta[col].p,prev[j][q],raw[q],local_stats);
+                for(int j=0;j<4;++j){
+                    int64_t raw[4]={};
+#pragma unroll
+                    for(int p=0;p<5;++p){
+                        auto af=adj_a8(&enc[p][wr*16+g][4*t],32);
+                        auto bf=adj_b8(&enc[p][AR+wc*32+j*8+g][4*t]);int d[4]={};adj_mma8(af,bf,d);
+#pragma unroll
+                        for(int q=0;q<4;++q)raw[q]+=int64_t(d[q])*toom_weight14<64>(p);
+                    }
+#pragma unroll
+                    for(int q=0;q<4;++q){
+                        int row=wr*16+g+(q>=2?8:0),col=AR+wc*32+j*8+2*t+(q&1);
+                        prev[j][q]=replay32<MODE,PROFILE>(src[row],src[col],meta[row].p,meta[col].p,prev[j][q],raw[q],local_stats);
+                    }
                 }
             }
         }else{
@@ -254,5 +321,5 @@ template<int MODE> static bool gate_mode32(const std::vector<uint8_t>& a,const s
     std::printf("[REPLAY32_CPU_GATE] mode=%d groups=%llu PASS\n",MODE,groups);return true;
 }
 bool cpu_gate32(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,int m,int n,int k){
-    return gate_mode32<0>(a,b,m,n,k)&&gate_mode32<1>(a,b,m,n,k)&&gate_mode32<2>(a,b,m,n,k)&&gate_mode32<3>(a,b,m,n,k);
+    return gate_mode32<0>(a,b,m,n,k)&&gate_mode32<1>(a,b,m,n,k)&&gate_mode32<2>(a,b,m,n,k)&&gate_mode32<3>(a,b,m,n,k)&&gate_mode32<4>(a,b,m,n,k)&&gate_mode32<5>(a,b,m,n,k)&&gate_mode32<6>(a,b,m,n,k)&&gate_mode32<7>(a,b,m,n,k)&&gate_mode32<8>(a,b,m,n,k);
 }
