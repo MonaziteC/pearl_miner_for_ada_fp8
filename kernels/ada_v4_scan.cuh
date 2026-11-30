@@ -319,13 +319,22 @@ __global__ void ada_scan24(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
     }
 }
 
+struct ScanBuffers25{
+    Buffer<uint8_t> da,db,ad,bd,l64,l80;
+    Buffer<Meta15> am,bm;Buffer<uint32_t> dk,dt,count,hits,dig;
+    Buffer<uint64_t> p64,p80;Timer timer,split_timer;
+    std::vector<uint8_t> last_b;std::string packed_mode;
+    ScanBuffers25(size_t a,size_t b,int tiles,bool native):da(a),db(b),ad(a*(native?1:5)),bd(b*(native?1:5)),l64(1280),l80(1280),am(native?1:a/32),bm(native?1:b/32),dk(8),dt(8),count(1),hits(tiles),dig(size_t(tiles)*8),p64(256),p80(256){}
+};
 static int production_scan21(const std::string& dir,bool cpu,const std::string& results,int selected=-1,const std::string& mode="AUTO"){
     auto params=read(dir+"/params.bin",84);
     if(std::memcmp(params.data(),"PRLSCN01",8))throw std::runtime_error("bad production bundle");
     int m=int(le(params.data()+8)),n=int(le(params.data()+12)),k=int(le(params.data()+16));
     if(m!=1600||n!=2560||k!=4096)throw std::runtime_error("unexpected production shape");
     int tiles=(m/16)*(n/32),mac_blocks=(m/160)*(n/256);
-    auto a=read(dir+"/a.bin",size_t(m)*k),b=read(dir+"/b.bin",size_t(n)*k),samples=read(dir+"/samples.bin",16*36);
+    auto a=read(dir+"/a.bin",size_t(m)*k),b=read(dir+"/b.bin",size_t(n)*k);
+    std::ifstream sf(dir+"/samples.bin",std::ios::binary|std::ios::ate);auto sz=sf.tellg();if(sz!=72&&sz!=576)throw std::runtime_error("bad sample length");sf.close();
+    int ns=int(sz)/36;auto samples=read(dir+"/samples.bin",size_t(ns)*36);
     for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8");
     uint32_t key[8],bound[8];for(int i=0;i<8;++i){key[i]=le(params.data()+20+4*i);bound[i]=le(params.data()+52+4*i);}
     auto reference=[&](uint32_t id,uint32_t* d){
@@ -333,7 +342,7 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
         for(int i=0;i<16;++i)for(int j=0;j<32;++j)msg[i]=scan_fold21(msg[i],dot(a.data()+size_t(r+i)*k,b.data()+size_t(c+j)*k,k));
         blake3_keyed64(key,msg,d);
     };
-    int bad=0;int cpu_samples=(selected>=0&&mode!="AUTO")?0:16;for(int i=0;i<cpu_samples;++i){auto z=samples.data()+36*i;uint32_t d[8];reference(le(z),d);for(int j=0;j<8;++j)bad+=d[j]!=le(z+4+4*j);}
+    int bad=0;int cpu_samples=(selected>=0&&mode!="AUTO")?0:ns;for(int i=0;i<cpu_samples;++i){auto z=samples.data()+36*i;uint32_t d[8];reference(le(z),d);for(int j=0;j<8;++j)bad+=d[j]!=le(z+4+4*j);}
     std::printf("[SCAN_CPU_GATE] M=%d N=%d K=%d tiles=%d samples=%d word_bad=%d %s\n",m,n,k,tiles,cpu_samples,bad,cpu_samples?(bad?"FAIL":"PASS"):"SKIP_REDUNDANT_CPU_GPU_GATE_RETAINED");
     if(bad)return 4;if(cpu)return 0;
     int dc=0,tested=0;ck(cudaGetDeviceCount(&dc));bool fail=false;bool single=selected>=0&&mode!="AUTO";
@@ -346,17 +355,28 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
         bool native=prop.major==12&&prop.minor==0;
         if(!native&&!(prop.major==8&&prop.minor==9))continue;
         ++tested;ck(cudaSetDevice(dev));
-        Buffer<uint8_t> da(a.size()),db(b.size()),ad(a.size()*(native?1:5)),bd(b.size()*(native?1:5)),l64(lut.size()),l80(lut80.size());
-        Buffer<Meta15> am(native?1:a.size()/32),bm(native?1:b.size()/32);
-        Buffer<uint32_t> dk(8),dt(8),count(1),hits(tiles),dig(size_t(tiles)*8);
-        Buffer<uint64_t> p64(pk64.size()),p80(pk80.size());
-        ck(cudaMemcpy(p64.p,pk64.data(),pk64.size()*8,cudaMemcpyHostToDevice));ck(cudaMemcpy(p80.p,pk80.data(),pk80.size()*8,cudaMemcpyHostToDevice));
-        ck(cudaMemcpy(da.p,a.data(),a.size(),cudaMemcpyHostToDevice));ck(cudaMemcpy(db.p,b.data(),b.size(),cudaMemcpyHostToDevice));
+        static std::unique_ptr<ScanBuffers25> resident;
+        std::unique_ptr<ScanBuffers25> transient;
+        bool fresh=selected<0||!resident;
+        if(selected<0)transient=std::make_unique<ScanBuffers25>(a.size(),b.size(),tiles,native);
+        else if(!resident)resident=std::make_unique<ScanBuffers25>(a.size(),b.size(),tiles,native);
+        auto& z=selected<0?*transient:*resident;
+        auto &da=z.da,&db=z.db,&ad=z.ad,&bd=z.bd,&l64=z.l64,&l80=z.l80;
+        auto &am=z.am,&bm=z.bm;auto &dk=z.dk,&dt=z.dt,&count=z.count,&hits=z.hits,&dig=z.dig;
+        auto &p64=z.p64,&p80=z.p80;
+        bool same_b=selected>=0&&z.last_b==b;
+        bool reuse_b=single&&same_b&&z.packed_mode==mode;
+        if(fresh){
+            ck(cudaMemcpy(p64.p,pk64.data(),pk64.size()*8,cudaMemcpyHostToDevice));ck(cudaMemcpy(p80.p,pk80.data(),pk80.size()*8,cudaMemcpyHostToDevice));
+            ck(cudaMemcpy(l64.p,lut.data(),lut.size(),cudaMemcpyHostToDevice));ck(cudaMemcpy(l80.p,lut80.data(),lut80.size(),cudaMemcpyHostToDevice));
+        }
+        ck(cudaMemcpy(da.p,a.data(),a.size(),cudaMemcpyHostToDevice));
+        if(!same_b){ck(cudaMemcpy(db.p,b.data(),b.size(),cudaMemcpyHostToDevice));z.last_b=b;z.packed_mode.clear();}
         ck(cudaMemcpy(dk.p,key,32,cudaMemcpyHostToDevice));ck(cudaMemcpy(dt.p,bound,32,cudaMemcpyHostToDevice));
-        ck(cudaMemcpy(l64.p,lut.data(),lut.size(),cudaMemcpyHostToDevice));ck(cudaMemcpy(l80.p,lut80.data(),lut80.size(),cudaMemcpyHostToDevice));
+        std::printf("[GPU_CACHE25] device=%d resident=%d reused_B_upload=%d reused_B_pack=%d\n",dev,int(!fresh),int(same_b),int(reuse_b));
         std::vector<uint32_t> got(size_t(tiles)*8),bestdig,besthits;
         float best=1e30f;const char* bestname="";
-        Timer timer, split_timer;
+        auto &timer=z.timer,&split_timer=z.split_timer;
         auto measure=[&](auto&& f){
             f();ck(cudaDeviceSynchronize());
             float times[3];
@@ -390,13 +410,13 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
             std::vector<uint32_t> hh(c);if(c)ck(cudaMemcpy(hh.data(),hits.p,4*c,cudaMemcpyDeviceToHost));
             std::vector<uint32_t> expected;
             int errors=0;
-            for(int i=0;i<16;++i){auto z=samples.data()+36*i;auto id=le(z);for(int j=0;j<8;++j)errors+=got[size_t(id)*8+j]!=le(z+4+4*j);}
+            for(int i=0;i<ns;++i){auto z=samples.data()+36*i;auto id=le(z);for(int j=0;j<8;++j)errors+=got[size_t(id)*8+j]!=le(z+4+4*j);}
             for(int id=0;id<tiles;++id){bool ok=true;for(int j=7;j>=0;--j){auto v=got[size_t(id)*8+j];if(v>bound[j]){ok=false;break;}if(v<bound[j])break;}if(ok)expected.push_back((uint32_t(id/(n/32))<<16)|uint32_t(id%(n/32)));}
             std::sort(hh.begin(),hh.end());std::sort(expected.begin(),expected.end());
             if(hh!=expected)++errors;
             if(!bestdig.empty()&&got!=bestdig)++errors;
             if(!cross.empty()&&got!=cross)++errors;
-            std::printf("[SCAN_GATE] device=%d backend=%s digest_samples=16 all_tiles=%d hits=%u mismatch=%d %s\n",dev,name,tiles,c,errors,errors?"FAIL":"PASS");
+            std::printf("[SCAN_GATE] device=%d backend=%s digest_samples=%d all_tiles=%d hits=%u mismatch=%d %s\n",dev,name,ns,tiles,c,errors,errors?"FAIL":"PASS");
             if(errors){fail=true;return;}
             float ep=fused?0:once_pack,gp=once_scan,full=once;
             if(!single){ep=fused?0.0f:measure(prep);gp=measure([&](){run(false);});full=measure([&](){prep();run(false);});}
@@ -417,11 +437,11 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
             }
         };
         if(native){
-            test("F780_NATIVE", [&](){ck(cudaError_t(pm_f780_pack(da.p,ad.p,m,k,0,nullptr)));ck(cudaError_t(pm_f780_pack(db.p,bd.p,n,k,1,nullptr)));},
+            test("F780_NATIVE", [&](){ck(cudaError_t(pm_f780_pack(da.p,ad.p,m,k,0,nullptr)));if(!reuse_b)ck(cudaError_t(pm_f780_pack(db.p,bd.p,n,k,1,nullptr)));},
               [&](uint32_t* d){ck(cudaError_t(pm_f780_launch(ad.p,bd.p,m,n,k,dk.p,dt.p,count.p,hits.p,tiles,d,0,nullptr,nullptr)));});
         }else{
 #define SCAN21(NAME,W,B,L,BOUNDS,MAD,LUT) \
-            if(eligible(NAME,ada_scan21<W,B,L,BOUNDS,MAD>,W*32)) test(NAME,[&](){encode15<5,L,16><<<(int(a.size())+127)/128,128>>>(da.p,LUT,ad.p,am.p,m,k);encode15<5,L,8><<<(int(b.size())+127)/128,128>>>(db.p,LUT,bd.p,bm.p,n,k);ck(cudaGetLastError());}, \
+            if(eligible(NAME,ada_scan21<W,B,L,BOUNDS,MAD>,W*32)) test(NAME,[&](){encode15<5,L,16><<<(int(a.size())+127)/128,128>>>(da.p,LUT,ad.p,am.p,m,k);if(!reuse_b)encode15<5,L,8><<<(int(b.size())+127)/128,128>>>(db.p,LUT,bd.p,bm.p,n,k);ck(cudaGetLastError());}, \
               [&](uint32_t* d){ada_scan21<W,B,L,BOUNDS,MAD><<<mac_blocks,W*32>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());});
             SCAN21("ADA_TOOM64_SLAB_8W",8,64,1,false,false,l64.p)
             SCAN21("ADA_TOOM64_TILE_8W",8,64,2,false,false,l64.p)
@@ -432,15 +452,15 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
             SCAN21("ADA_TOOM64_TILE_MAD",8,64,2,false,true,l64.p)
 #undef SCAN21
             if(eligible("SCAN22_1x4_SLAB_64",ada_scan22<1,4,64,false,false,false,false>,128))
-            test("SCAN22_1x4_SLAB_64",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan22<1,4,64,false,false,false,false><<<(m/16)*(n/128),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
+            test("SCAN22_1x4_SLAB_64",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);if(!reuse_b)encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan22<1,4,64,false,false,false,false><<<(m/16)*(n/128),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
             if(eligible("SCAN22_2x2_SLAB_64",ada_scan22<2,2,64,false,false,false,false>,128))
-            test("SCAN22_2x2_SLAB_64",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan22<2,2,64,false,false,false,false><<<(m/32)*(n/64),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
+            test("SCAN22_2x2_SLAB_64",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);if(!reuse_b)encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan22<2,2,64,false,false,false,false><<<(m/32)*(n/64),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
             if(eligible("SCAN22_2x4_SLAB_64_BOUNDS",ada_scan22<2,4,64,false,false,true,false>,256))
-            test("SCAN22_2x4_SLAB_64_BOUNDS",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan22<2,4,64,false,false,true,false><<<(m/32)*(n/128),256>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
+            test("SCAN22_2x4_SLAB_64_BOUNDS",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);if(!reuse_b)encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan22<2,4,64,false,false,true,false><<<(m/32)*(n/128),256>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
             if(eligible("SCAN22_4x2_SLAB_64_RAW_BOUNDS",ada_scan22<4,2,64,false,true,true,false>,256))
-            test("SCAN22_4x2_SLAB_64_RAW_BOUNDS",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan22<4,2,64,false,true,true,false><<<(m/64)*(n/64),256>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
+            test("SCAN22_4x2_SLAB_64_RAW_BOUNDS",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);if(!reuse_b)encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan22<4,2,64,false,true,true,false><<<(m/64)*(n/64),256>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
             if(eligible("SCAN22_2x2_SLAB_64_RAW_BOUNDS_MAD",ada_scan22<2,2,64,false,true,true,true>,128))
-            test("SCAN22_2x2_SLAB_64_RAW_BOUNDS_MAD",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan22<2,2,64,false,true,true,true><<<(m/32)*(n/64),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
+            test("SCAN22_2x2_SLAB_64_RAW_BOUNDS_MAD",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);if(!reuse_b)encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan22<2,2,64,false,true,true,true><<<(m/32)*(n/64),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
             if(eligible("SCAN22_1x4_FUSED_64",ada_scan22<1,4,64,true,false,false,false>,128))
             test("SCAN22_1x4_FUSED_64",[](){},[&](uint32_t* d){ada_scan22<1,4,64,true,false,false,false><<<(m/16)*(n/128),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},true);
             if(eligible("SCAN22_2x2_FUSED_64",ada_scan22<2,2,64,true,false,false,false>,128))
@@ -456,11 +476,11 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
             if(eligible("SCAN22_2x2_FUSED_64_RAW_MAD",ada_scan22<2,2,64,true,true,false,true>,128))
             test("SCAN22_2x2_FUSED_64_RAW_MAD",[](){},[&](uint32_t* d){ada_scan22<2,2,64,true,true,false,true><<<(m/32)*(n/64),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},true);
 
-            if(eligible("SCAN24_1x1_S2_SLAB_64_RAW_BOUNDS",ada_scan24<1,1,64,2,false,true,true,false>,64))test("SCAN24_1x1_S2_SLAB_64_RAW_BOUNDS",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan24<1,1,64,2,false,true,true,false><<<(m/16)*(n/32),64>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
-            if(eligible("SCAN24_1x1_S4_SLAB_64_RAW_BOUNDS",ada_scan24<1,1,64,4,false,true,true,false>,128))test("SCAN24_1x1_S4_SLAB_64_RAW_BOUNDS",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan24<1,1,64,4,false,true,true,false><<<(m/16)*(n/32),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
-            if(eligible("SCAN24_2x1_S2_SLAB_64_RAW_BOUNDS",ada_scan24<2,1,64,2,false,true,true,false>,128))test("SCAN24_2x1_S2_SLAB_64_RAW_BOUNDS",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan24<2,1,64,2,false,true,true,false><<<(m/32)*(n/32),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
-            if(eligible("SCAN24_1x2_S2_SLAB_64_RAW_BOUNDS",ada_scan24<1,2,64,2,false,true,true,false>,128))test("SCAN24_1x2_S2_SLAB_64_RAW_BOUNDS",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan24<1,2,64,2,false,true,true,false><<<(m/16)*(n/64),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
-            if(eligible("SCAN24_2x2_S2_SLAB_64_RAW_BOUNDS",ada_scan24<2,2,64,2,false,true,true,false>,256))test("SCAN24_2x2_S2_SLAB_64_RAW_BOUNDS",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan24<2,2,64,2,false,true,true,false><<<(m/32)*(n/64),256>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
+            if(eligible("SCAN24_1x1_S2_SLAB_64_RAW_BOUNDS",ada_scan24<1,1,64,2,false,true,true,false>,64))test("SCAN24_1x1_S2_SLAB_64_RAW_BOUNDS",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);if(!reuse_b)encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan24<1,1,64,2,false,true,true,false><<<(m/16)*(n/32),64>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
+            if(eligible("SCAN24_1x1_S4_SLAB_64_RAW_BOUNDS",ada_scan24<1,1,64,4,false,true,true,false>,128))test("SCAN24_1x1_S4_SLAB_64_RAW_BOUNDS",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);if(!reuse_b)encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan24<1,1,64,4,false,true,true,false><<<(m/16)*(n/32),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
+            if(eligible("SCAN24_2x1_S2_SLAB_64_RAW_BOUNDS",ada_scan24<2,1,64,2,false,true,true,false>,128))test("SCAN24_2x1_S2_SLAB_64_RAW_BOUNDS",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);if(!reuse_b)encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan24<2,1,64,2,false,true,true,false><<<(m/32)*(n/32),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
+            if(eligible("SCAN24_1x2_S2_SLAB_64_RAW_BOUNDS",ada_scan24<1,2,64,2,false,true,true,false>,128))test("SCAN24_1x2_S2_SLAB_64_RAW_BOUNDS",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);if(!reuse_b)encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan24<1,2,64,2,false,true,true,false><<<(m/16)*(n/64),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
+            if(eligible("SCAN24_2x2_S2_SLAB_64_RAW_BOUNDS",ada_scan24<2,2,64,2,false,true,true,false>,256))test("SCAN24_2x2_S2_SLAB_64_RAW_BOUNDS",[&](){encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);if(!reuse_b)encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());},[&](uint32_t* d){ada_scan24<2,2,64,2,false,true,true,false><<<(m/32)*(n/64),256>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},false);
             if(eligible("SCAN24_1x1_S2_FUSED_64_RAW",ada_scan24<1,1,64,2,true,true,false,false>,64))test("SCAN24_1x1_S2_FUSED_64_RAW",[](){},[&](uint32_t* d){ada_scan24<1,1,64,2,true,true,false,false><<<(m/16)*(n/32),64>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},true);
             if(eligible("SCAN24_1x1_S4_FUSED_64_RAW",ada_scan24<1,1,64,4,true,true,false,false>,128))test("SCAN24_1x1_S4_FUSED_64_RAW",[](){},[&](uint32_t* d){ada_scan24<1,1,64,4,true,true,false,false><<<(m/16)*(n/32),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},true);
             if(eligible("SCAN24_2x1_S2_FUSED_64_RAW",ada_scan24<2,1,64,2,true,true,false,false>,128))test("SCAN24_2x1_S2_FUSED_64_RAW",[](){},[&](uint32_t* d){ada_scan24<2,1,64,2,true,true,false,false><<<(m/32)*(n/32),128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},true);
@@ -471,6 +491,7 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
 
         }
         if(bestdig.empty()){fail=true;continue;}
+        if(single)z.packed_mode=mode;else z.packed_mode.clear();
         if(selected>=0){std::ofstream stats(results+"/worker-stats.txt");stats.precision(10);stats<<bestname<<" "<<best<<"\n";if(!stats)throw std::runtime_error("write worker stats failed");}
         if(cross.empty())cross=bestdig;
         std::string file=results+"/gpu-"+std::to_string(dev)+".bin";std::ofstream o(file,std::ios::binary);

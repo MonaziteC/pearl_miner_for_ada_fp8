@@ -81,13 +81,13 @@ mod production {
     use zk_pow::v4::api::{
         prequant::BLOCK_SIZE,primitives::Sides,
         public_params::{CommonParams,HashId,JobParams,OperandParams,Quant},
-        verify::{ada_scan_keys,ada_scan_inputs,ada_scan_digest,ada_scan_share_bound,ada_scan_full_inputs},
+        verify::{ada_scan_keys,ada_scan_inputs,ada_scan_digest,ada_scan_share_bound,ada_scan_full_inputs,ada_scan_cached25,ada_scan_noise_cpu25,AdaPrepCache25},
     };
     pub const M:usize=1600;pub const N:usize=2560;pub const K:usize=4096;
     const H:usize=16;const W:usize=32;
     const HASH:HashId=HashId::Blake3Chunk1024;
     const TILES:usize=M/H*(N/W);
-    struct Trees { av:MerkleTree,as_:MerkleTree,bv:MerkleTree,bs:MerkleTree,header:IncompleteBlockHeader,job:JobParams }
+    pub(super) struct Trees { av:MerkleTree,as_:MerkleTree,bv:std::sync::Arc<MerkleTree>,bs:std::sync::Arc<MerkleTree>,header:IncompleteBlockHeader,job:JobParams }
     fn trees(a:&[u8],b:&[u8],header:IncompleteBlockHeader,parent:BlockHeader)->Result<Trees>{
         ensure!(a.len()==M*K&&b.len()==N*K,"raw plane length");
         ensure!(header.prev_block==parent.block_hash(),"unexpected parent");
@@ -96,7 +96,7 @@ mod production {
         let tree=|x:&[u8],key| MerkleTree::with_chunk_len(&HASH.pad(x),key,HASH.chunk_len());
         let job=JobParams{ancestor_header:parent,common:CommonParams{k:K as u32,r:32,quant:Quant::Fp8E4M3Prequant,device:Device::B200},
             operands:Sides{a:OperandParams{num_rows:M as u32,hash_id:HASH,tile_size:H as u32},b:OperandParams{num_rows:N as u32,hash_id:HASH,tile_size:W as u32}},moe:None};
-        Ok(Trees{av:tree(a,ka)?,as_:tree(&scale(M),ka)?,bv:tree(b,kb)?,bs:tree(&scale(N),kb)?,header,job})
+        Ok(Trees{av:tree(a,ka)?,as_:tree(&scale(M),ka)?,bv:std::sync::Arc::new(tree(b,kb)?),bs:std::sync::Arc::new(tree(&scale(N),kb)?),header,job})
     }
     fn opening(t:&MerkleTree,rows:usize,rowbytes:usize,base:usize,count:usize)->Result<MatrixMerkleProof>{
         let ri:Vec<usize>=(base..base+count).collect();
@@ -167,6 +167,65 @@ mod production {
         println!("[POOL_VERIFY] hits={} accepted={accepted} rejected={rejected} share_bits={bits:08x}",seen.len());
         Ok((accepted,rejected))
     }
+    #[derive(Default)]
+    pub(super) struct Prep25{
+        parent:Option<[u8;32]>,b:Vec<u8>,bt:Option<(std::sync::Arc<MerkleTree>,std::sync::Arc<MerkleTree>)>,cache:AdaPrepCache25,
+    }
+    pub(super) fn live25<F>(dir:&Path,header:IncompleteBlockHeader,parent:BlockHeader,bits:u32,cal:bool,state:&mut Prep25,noise:F)->Result<Trees>
+    where F:FnMut(&[u8],&[u8],usize,usize)->Result<Vec<f32>>{
+        fs::create_dir_all(dir)?;
+        let start=Instant::now();let mut rng=rand::rng();
+        let mut random=|n:usize|{let mut x=vec![0;n];for v in &mut x{let q=rng.next_u32();*v=((q&127)as i16+((q>>16)&127)as i16-127)as i8 as u8;}x};
+        let a=random(M*K);
+        if state.parent!=Some(parent.block_hash()){
+            state.b=random(N*K);state.bt=None;state.cache=AdaPrepCache25::default();state.parent=Some(parent.block_hash());
+        }
+        let (ka,kb)=ada_scan_keys(&header,&parent);
+        let scale=|rows:usize| (0..rows*K/BLOCK_SIZE).flat_map(|_|0x3f80u16.to_le_bytes()).collect::<Vec<u8>>();
+        let tree=|x:&[u8],key| MerkleTree::with_chunk_len(&HASH.pad(x),key,HASH.chunk_len());
+        if state.bt.is_none(){state.bt=Some((std::sync::Arc::new(tree(&state.b,kb)?),std::sync::Arc::new(tree(&scale(N),kb)?)));}
+        let (bv,bs)=state.bt.as_ref().unwrap();
+        let job=JobParams{ancestor_header:parent,common:CommonParams{k:K as u32,r:32,quant:Quant::Fp8E4M3Prequant,device:Device::B200},
+            operands:Sides{a:OperandParams{num_rows:M as u32,hash_id:HASH,tile_size:H as u32},b:OperandParams{num_rows:N as u32,hash_id:HASH,tile_size:W as u32}},moe:None};
+        let t=Trees{av:tree(&a,ka)?,as_:tree(&scale(M),ka)?,bv:bv.clone(),bs:bs.clone(),header,job};
+        let merkle_s=start.elapsed().as_secs_f64();
+        let now=Instant::now();
+        let (qa,qb,key,reuse)=ada_scan_cached25(&header,&proof(&t,0,0)?,&a,&state.b,&mut state.cache,noise)?;
+        let quant_s=now.elapsed().as_secs_f64();
+        ensure!(qa.len()==M*K&&qb.len()==N*K,"prep25 quant shape");
+        let mut params=Vec::new();params.extend_from_slice(b"PRLSCN01");
+        for v in [M,N,K]{params.extend_from_slice(&(v as u32).to_le_bytes());}
+        params.extend_from_slice(&key);params.extend_from_slice(&ada_scan_share_bound(bits,H as u32,W as u32,K as u32));
+        let now=Instant::now();let mut samples=Vec::new();let n=if cal{16}else{2};
+        // One sample at tile zero and one independently randomized tile in
+        // measured rounds; calibration checks 16. Every share is still verified.
+        for i in 0..n{
+            let id=if cal{i*(TILES-1)/15}else if i==0{0}else{1+rng.next_u32()as usize%(TILES-1)};
+            let tr=id/(N/W);let tc=id%(N/W);let p=proof(&t,tr,tc)?;
+            let (x,y,kk,_)=ada_scan_inputs(&header,&p)?;
+            ensure!(x==qa[tr*H*K..(tr+1)*H*K]&&y==qb[tc*W*K..(tc+1)*W*K]&&kk==key,"prep25 official strip mismatch");
+            samples.extend_from_slice(&(id as u32).to_le_bytes());samples.extend_from_slice(&ada_scan_digest(&header,&p)?);
+        }
+        let sample_s=now.elapsed().as_secs_f64();let now=Instant::now();
+        fs::write(dir.join("a.bin"),qa)?;fs::write(dir.join("b.bin"),qb)?;
+        fs::write(dir.join("params.bin"),params)?;fs::write(dir.join("samples.bin"),samples)?;
+        fs::write(dir.join("header.bin"),header.to_bytes())?;fs::write(dir.join("parent.bin"),parent.to_bytes())?;
+        println!("[PREP25_JOB] reuse_B={reuse} merkle_s={merkle_s:.6} quant_s={quant_s:.6} sample_s={sample_s:.6} io_s={:.6} total_s={:.6} samples={n}",now.elapsed().as_secs_f64(),start.elapsed().as_secs_f64());
+        Ok(t)
+    }
+    pub(super) fn verify25(t:&Trees,file:&Path,bits:u32)->Result<(usize,usize)>{
+        let data=fs::read(file)?;ensure!(data.len()%36==0,"invalid hit record");
+        let mut seen=std::collections::HashSet::new();let mut a=0;let mut b=0;
+        for r in data.chunks_exact(36){
+            let id=u32::from_le_bytes(r[..4].try_into()?)as usize;
+            ensure!(id<TILES&&seen.insert(id),"invalid or duplicate hit");
+            let p=proof(t,id/(N/W),id%(N/W))?;
+            ensure!(ada_scan_digest(&t.header,&p)?==r[4..36],"GPU digest mismatch tile {id}");
+            match verify_plain_proof(&t.header,&p,Some(bits)){Ok(())=>a+=1,Err(e)=>{b+=1;println!("[POOL_REJECT25] tile={id} {e:#}");}}
+        }
+        Ok((a,b))
+    }
+
 }
 
 
@@ -176,7 +235,7 @@ mod local23 {
     use serde_json::{Value,json};
     use sha2::{Sha256,Digest};
     const SHARE_BITS:u32=0x1d00ffff;
-    const ROUNDS:usize=5;
+    const ROUNDS:usize=24;
     #[derive(Clone)] struct Node { ctl:PathBuf,user:String,pass:String }
     impl Node {
         fn open(path:&Path)->Result<Self>{
@@ -253,62 +312,137 @@ mod local23 {
         let mut s=String::new();ensure!(r.read_line(&mut s)?>0,"peer disconnected");
         ensure!(s.len()<=16384,"oversized message");Ok(serde_json::from_str(&s)?)
     }
-    fn server(mut sock:TcpStream,node:Node,root:PathBuf,id:i32)->Result<()>{
-        let mut r=BufReader::new(sock.try_clone()?);
-        for seq in 0..=ROUNDS {
-            let req=recv(&mut r)?;ensure!(req["op"]=="getjob"&&req["seq"].as_u64()==Some(seq as u64),"unexpected getjob");
-            let path=root.join(format!("worker-{id}")).join(format!("job-{seq}"));
-            fs::create_dir_all(&path)?;
-            let t=Instant::now();let (h,parent,tip,height)=template(&node)?;
-            production::generate_live(&path,h,parent,SHARE_BITS)?;
-            let prepare_s=t.elapsed().as_secs_f64();
-            println!("[POOL_JOB] worker={id} seq={seq} height={height} tip={tip} share_bits={SHARE_BITS:08x} node_bits={:08x} prepare_s={prepare_s:.6}",h.nbits);
-            send(&mut sock,&json!({"op":"job","seq":seq,"path":path,"prepare_s":prepare_s}))?;
-            let sub=recv(&mut r)?;
-            ensure!(sub["op"]=="submit"&&sub["seq"].as_u64()==Some(seq as u64),"unexpected or duplicate submission");
-            let current=node.rpc("getbestblockhash",&[])?;
-            let stale=current.as_str()!=Some(tip.as_str());
-            let now=Instant::now();
-            let (a,b)=production::check_live(&path,&path.join(format!("gpu-{id}.bin")))?;
-            let (accepted,rejected,stales)=if stale{(0,b,a)}else{(a,b,0)};
-            let verify_s=now.elapsed().as_secs_f64();
-            println!("[POOL_SHARE] worker={id} seq={seq} accepted={accepted} rejected={rejected} stale={stales} verify_s={verify_s:.6}");
-            send(&mut sock,&json!({"op":"ack","accepted":accepted,"rejected":rejected,"stale":stales,"verify_s":verify_s}))?;
-            // Keep results and job metadata but remove large matrix files after verification.
-            for name in ["a.bin","b.bin","raw-a.bin","raw-b.bin"]{fs::remove_file(path.join(name))?;}
+
+    struct Child25{child:std::process::Child,input:std::process::ChildStdin,output:BufReader<std::process::ChildStdout>}
+    impl Child25{
+        fn new(engine:&Path,flag:&str,id:i32)->Result<Self>{
+            let mut child=Command::new(engine).arg(flag).arg(id.to_string()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn()?;
+            let input=child.stdin.take().context("child stdin")?;let output=BufReader::new(child.stdout.take().context("child stdout")?);
+            Ok(Self{child,input,output})
         }
-        Ok(())
+        fn noise(&mut self,e:&[u8],f:&[u8],m:usize,n:usize)->Result<Vec<f32>>{
+            use std::io::Read;
+            ensure!(m<=2560&&n==4096&&e.len()==m*32&&f.len()==n*32,"noise pipe shape");
+            self.input.write_all(&(m as u32).to_le_bytes())?;self.input.write_all(e)?;self.input.write_all(f)?;self.input.flush()?;
+            let mut data=vec![0u8;m*n*4];self.output.read_exact(&mut data)?;
+            let values:Vec<f32>=data.chunks_exact(4).map(|x|f32::from_le_bytes(x.try_into().unwrap())).collect();
+            ensure!(values.iter().all(|v|v.is_finite()),"nonfinite noise output");Ok(values)
+        }
+        fn scan(&mut self,path:&Path)->Result<()>{
+            let path=path.to_str().context("non-UTF8 path")?;
+            ensure!(!path.contains('\n')&&!path.contains('\r'),"invalid job path");
+            writeln!(self.input,"{path}")?;self.input.flush()?;
+            loop{let mut line=String::new();ensure!(self.output.read_line(&mut line)?>0,"GPU scan process exited");print!("{line}");if line.starts_with("[GPU_DONE25] "){return Ok(());}}
+        }
+    }
+    impl Drop for Child25{fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}}
+    struct Prepared25{seq:usize,path:PathBuf,tip:String,trees:production::Trees,prepare_s:f64}
+    struct Ack25{seq:usize,a:usize,r:usize,s:usize,verify_s:f64}
+    fn server(mut sock:TcpStream,node:Node,root:PathBuf,id:i32,engine:PathBuf)->Result<()>{
+        use std::sync::mpsc::sync_channel;
+        let (ready_tx,ready_rx)=sync_channel::<Result<Prepared25>>(2);
+        let (verify_tx,verify_rx)=sync_channel::<Prepared25>(2);
+        // All acknowledgments are retained until the client drains them; no
+        // verification result is lost, and the bounded pending queue backpressures.
+        let (ack_tx,ack_rx)=std::sync::mpsc::channel::<Result<Ack25>>();
+        let mut r=BufReader::new(sock.try_clone()?);
+        std::thread::scope(|scope|->Result<()>{
+            let pn=node.clone();let vn=node.clone();
+            let producer=scope.spawn(move||{
+                let mut state=production::Prep25::default();
+                let mut noise=Child25::new(&engine,"--noise-loop25",id).ok();
+                for seq in 0..=ROUNDS{
+                    let j=(||->Result<Prepared25>{
+                        let now=Instant::now();let (h,parent,tip,height)=template(&pn)?;
+                        let path=root.join(format!("worker-{id}")).join(format!("job-{seq}"));
+                        let trees=production::live25(&path,h,parent,SHARE_BITS,seq==0,&mut state,|e,f,m,n|{
+                            if let Some(child)=noise.as_mut(){
+                                match child.noise(e,f,m,n){Ok(v)=>return Ok(v),Err(err)=>{eprintln!("[NOISE25_FALLBACK] worker={id} {err:#}");}}
+                                noise=None;
+                            }
+                            production::ada_scan_noise_cpu25(e,f,m,n)
+                        })?;
+                        let prepare_s=now.elapsed().as_secs_f64();
+                        println!("[POOL_JOB25] worker={id} seq={seq} height={height} tip={tip} prepare_s={prepare_s:.6}");
+                        Ok(Prepared25{seq,path,tip,trees,prepare_s})
+                    })();
+                    let failed=j.is_err();if ready_tx.send(j).is_err()||failed{break;}
+                }
+            });
+            let verifier=scope.spawn(move||{
+                for j in verify_rx{
+                    let answer=(||->Result<Ack25>{
+                        let start=Instant::now();
+                        let current=vn.rpc("getbestblockhash",&[])?;
+                        let (a,b)=production::verify25(&j.trees,&j.path.join(format!("gpu-{id}.bin")),SHARE_BITS)?;
+                        let stale=current.as_str()!=Some(j.tip.as_str());
+                        let (a,r,s)=if stale{(0,b,a)}else{(a,b,0)};
+                        let verify_s=start.elapsed().as_secs_f64();
+                        for name in ["a.bin","b.bin"]{fs::remove_file(j.path.join(name))?;}
+                        println!("[POOL_SHARE25] worker={id} seq={} accepted={a} rejected={r} stale={s} verify_s={verify_s:.6}",j.seq);
+                        Ok(Ack25{seq:j.seq,a,r,s,verify_s})
+                    })();
+                    let failed=answer.is_err();if ack_tx.send(answer).is_err()||failed{break;}
+                }
+            });
+            // Dropping the receiver/sender on any error unblocks the scoped
+            // producer and verifier before the thread scope joins.
+            let result=(||->Result<()>{
+                for seq in 0..=ROUNDS{
+                    let req=recv(&mut r)?;ensure!(req["op"]=="getjob"&&req["seq"].as_u64()==Some(seq as u64),"unexpected getjob");
+                    let j=ready_rx.recv().context("producer disconnected")??;ensure!(j.seq==seq,"queue sequence mismatch");
+                    send(&mut sock,&json!({"op":"job","seq":seq,"path":j.path,"prepare_s":j.prepare_s}))?;
+                    let sub=recv(&mut r)?;ensure!(sub["op"]=="submit"&&sub["seq"].as_u64()==Some(seq as u64),"duplicate/out-of-order submit");
+                    verify_tx.send(j).map_err(|_|anyhow::anyhow!("verifier disconnected"))?;
+                    send(&mut sock,&json!({"op":"queued","seq":seq}))?;
+                }
+                for seq in 0..=ROUNDS{
+                    let req=recv(&mut r)?;ensure!(req["op"]=="ack"&&req["seq"].as_u64()==Some(seq as u64),"bad ack request");
+                    let a=ack_rx.recv().context("verifier result missing")??;ensure!(a.seq==seq,"ack sequence mismatch");
+                    send(&mut sock,&json!({"op":"ack","accepted":a.a,"rejected":a.r,"stale":a.s,"verify_s":a.verify_s}))?;
+                }
+                Ok(())
+            })();
+            drop(ready_rx);drop(verify_tx);drop(ack_rx);
+            producer.join().map_err(|_|anyhow::anyhow!("producer panic"))?;
+            verifier.join().map_err(|_|anyhow::anyhow!("verifier panic"))?;
+            result
+        })
     }
     fn worker(mut s:TcpStream,engine:PathBuf,id:i32)->Result<()>{
         let mut r=BufReader::new(s.try_clone()?);
-        let mut mode=String::from("AUTO");
+        let mut gpu_child=Child25::new(&engine,"--scan-loop25",id)?;
+        let mut mode=String::new();
         let mut accepted=0u64;let mut rejected=0u64;let mut stale=0u64;
-        let mut wall=0.0;let mut gpu=0.0;let mut prepare=0.0;let mut verify=0.0;
+        let mut gpu=0.0;let mut prepare=0.0;let mut verify=0.0;let mut queue_wait=0.0;
         let mac=(production::M*production::N*production::K)as f64;
+        let mut measured=Instant::now();
         for seq in 0..=ROUNDS{
-            let now=Instant::now();
-            send(&mut s,&json!({"op":"getjob","seq":seq}))?;
+            if seq==1{measured=Instant::now();}
+            let now=Instant::now();send(&mut s,&json!({"op":"getjob","seq":seq}))?;
             let j=recv(&mut r)?;ensure!(j["op"]=="job"&&j["seq"].as_u64()==Some(seq as u64),"bad pool job");
+            let wait=now.elapsed().as_secs_f64();
             let path=PathBuf::from(strfield(&j,"path")?);
-            let start=Instant::now();
-            let status=Command::new(&engine).arg("--scan-worker").arg(&path).arg(&path).arg(id.to_string()).arg(&mode).status()?;
-            ensure!(status.success(),"GPU worker {id} failed");
-            let child_s=start.elapsed().as_secs_f64();
-            let stats=fs::read_to_string(path.join("worker-stats.txt"))?;
-            let mut fields=stats.split_whitespace();
+            let start=Instant::now();gpu_child.scan(&path)?;let scan_wall=start.elapsed().as_secs_f64();
+            let stats=fs::read_to_string(path.join("worker-stats.txt"))?;let mut fields=stats.split_whitespace();
             mode=fields.next().context("missing selected mode")?.to_string();
             let ms:f64=fields.next().context("missing GPU elapsed")?.parse()?;
             ensure!(ms>0.0&&ms.is_finite(),"bad GPU timing");
             send(&mut s,&json!({"op":"submit","seq":seq}))?;
-            let a=recv(&mut r)?;ensure!(a["op"]=="ack","missing pool ack");
-            let aa=a["accepted"].as_u64().context("accepted")?;let rr=a["rejected"].as_u64().context("rejected")?;let ss=a["stale"].as_u64().context("stale")?;
-            let elapsed=now.elapsed().as_secs_f64();
-            println!("[MINER_ROUND] worker={id} seq={seq} calibration={} backend={mode} gpu_ms={ms:.6} child_s={child_s:.6} wall_s={elapsed:.6} accepted={aa} rejected={rr} stale={ss}",seq==0);
-            if seq>0{accepted+=aa;rejected+=rr;stale+=ss;wall+=elapsed;gpu+=ms/1000.0;prepare+=j["prepare_s"].as_f64().unwrap_or(0.0);verify+=a["verify_s"].as_f64().unwrap_or(0.0);}
+            let a=recv(&mut r)?;ensure!(a["op"]=="queued"&&a["seq"].as_u64()==Some(seq as u64),"missing queued ack");
+            println!("[MINER_ROUND25] worker={id} seq={seq} calibration={} backend={mode} gpu_ms={ms:.6} scan_wall_s={scan_wall:.6} queue_wait_s={wait:.6}",seq==0);
+            if seq>0{gpu+=ms/1000.0;prepare+=j["prepare_s"].as_f64().unwrap_or(0.0);queue_wait+=wait;}
         }
-        println!("[MINER_SUMMARY] worker={id} backend={mode} fresh_jobs={ROUNDS} tiles={} accepted={accepted} rejected={rejected} stale={stale} gpu_TMAC_s={:.6} wall_TMAC_s={:.6} tiles_s={:.3} prepare_s={prepare:.6} verify_s={verify:.6} wall_s={wall:.6} scope=local_share_test_no_block_submission",ROUNDS*8000,mac*ROUNDS as f64/gpu/1e12,mac*ROUNDS as f64/wall/1e12,8000.0*ROUNDS as f64/wall);
-        ensure!(rejected==0&&stale==0,"rejected or stale shares");
-        Ok(())
+        let scan_wall=measured.elapsed().as_secs_f64();
+        for seq in 0..=ROUNDS{
+            send(&mut s,&json!({"op":"ack","seq":seq}))?;
+            let a=recv(&mut r)?;ensure!(a["op"]=="ack","missing verified ack");
+            if seq>0{accepted+=a["accepted"].as_u64().context("accepted")?;rejected+=a["rejected"].as_u64().context("rejected")?;stale+=a["stale"].as_u64().context("stale")?;verify+=a["verify_s"].as_f64().unwrap_or(0.0);}
+            else{ensure!(a["rejected"].as_u64()==Some(0)&&a["stale"].as_u64()==Some(0),"calibration share rejected/stale");}
+        }
+        let wall=measured.elapsed().as_secs_f64();
+        println!("[MINER_SUMMARY25] worker={id} backend={mode} fresh_jobs={ROUNDS} tiles={} accepted={accepted} rejected={rejected} stale={stale} gpu_TMAC_s={:.6} wall_TMAC_s={:.6} tiles_s={:.3} prepare_s={prepare:.6} verify_s={verify:.6} queue_wait_s={queue_wait:.6} scan_wall_s={scan_wall:.6} wall_s={wall:.6} gpu_scan_duty_pct={:.3} scope=local_share_test_no_block_submission",ROUNDS*8000,mac*ROUNDS as f64/gpu/1e12,mac*ROUNDS as f64/wall/1e12,8000.0*ROUNDS as f64/wall,100.0*gpu/wall);
+        ensure!(rejected==0&&stale==0,"rejected or stale shares");Ok(())
     }
     pub fn run(config:&Path,root:&Path,engine:&Path)->Result<()>{
         let node=Node::open(config)?;
@@ -321,7 +455,7 @@ mod local23 {
         let ids:Vec<i32>=list.lines().filter_map(|x|x.strip_prefix("GPU23 ordinal=")).filter_map(|x|x.split_whitespace().next()?.parse().ok()).collect();
         ensure!(!ids.is_empty(),"no supported SM89/SM120 GPU");
         let listener=TcpListener::bind("127.0.0.1:3333").context("cannot bind local pool port 3333")?;
-        println!("[POOL_LISTEN] 127.0.0.1:3333 protocol=local-v23-jsonl shared_local_files=1 rounds_per_gpu={ROUNDS} calibration=1");
+        println!("[POOL_LISTEN] 127.0.0.1:3333 protocol=local-v25-jsonl prefetch=2 async_verify=1 persistent_gpu=1 rounds_per_gpu={ROUNDS} calibration=1");
         let mut pairs=Vec::new();
         for id in ids{
             let client=TcpStream::connect("127.0.0.1:3333")?;
@@ -332,8 +466,8 @@ mod local23 {
         std::thread::scope(|scope|->Result<()>{
             let mut handles=Vec::new();
             for (id,client,srv) in pairs{
-                let n=node.clone();let dir=root.to_path_buf();let eng=engine.to_path_buf();
-                handles.push(scope.spawn(move||server(srv,n,dir,id)));
+                let n=node.clone();let dir=root.to_path_buf();let eng=engine.to_path_buf();let prep_eng=eng.clone();
+                handles.push(scope.spawn(move||server(srv,n,dir,id,prep_eng)));
                 handles.push(scope.spawn(move||worker(client,eng,id)));
             }
             let mut ok=true;

@@ -102,3 +102,51 @@ pub fn ada_scan_full_inputs(header:&IncompleteBlockHeader,proof:&PlainProofV4,a:
     };
     Ok((build(a,&noise.a)?,build(b,&noise.b)?))
 }
+
+// Cache is scoped to a single worker's fixed B matrix and authenticated seed.
+// The key is derived from the exact same parsed proof used by the verifier.
+#[derive(Default)]
+pub struct AdaPrepCache25{seed_b:Option<[u8;32]>,qb:Vec<u8>}
+pub fn ada_scan_cached25<F>(header:&IncompleteBlockHeader,proof:&PlainProofV4,a:&[u8],b:&[u8],cache:&mut AdaPrepCache25,mut noise_fn:F)->Result<(Vec<u8>,Vec<u8>,[u8;32],bool)>
+where F:FnMut(&[u8],&[u8],usize,usize)->Result<Vec<f32>>{
+    use crate::v4::api::noise::sample_noise;
+    let (_,pp)=proof.parse_proof(header)?;
+    let k=pp.common_dim() as usize;let rank=pp.rank() as u16;
+    ensure!(rank==32&&a.len()%k==0&&b.len()%k==0,"prep25 geometry");
+    let seeds=pp.noise_seeds(header);
+    let reuse=cache.seed_b==Some(seeds.b)&&cache.qb.len()==b.len();
+    let ra:Vec<u32>=(0..(a.len()/k) as u32).collect();
+    let rb:Vec<u32>=if reuse{vec![]}else{(0..(b.len()/k) as u32).collect()};
+    let noise=sample_noise(k,rank,seeds,&ra,&rb);
+    let quant=Fp8E4M3Quant::new(pp.common().device);
+    let mut build=|v:&[u8],n:&OperandNoise|->Result<Vec<u8>>{
+        let ints:Vec<i8>=v.iter().map(|&x|x as i8).collect();
+        let rows=ints.len()/k;let scales=vec![0x3f80u16;ints.len()/BLOCK_SIZE];
+        let t=std::time::Instant::now();
+        let norms=exact_norms(&ints,&scales,rows,k,BLOCK_SIZE)?;
+        let norm_s=t.elapsed().as_secs_f64();
+        let t=std::time::Instant::now();
+        let external=noise_fn(&n.e,&n.f,rows,k)?;
+        let noise_s=t.elapsed().as_secs_f64();
+        let t=std::time::Instant::now();
+        // Independent row chunks, each retaining the original quantizer's exact
+        // order and BF16 rounding. No change to per-row scales or verifier.
+        use plonky2_maybe_rayon::*;
+        let chunk=32usize;
+        let parts:Result<Vec<Vec<u8>>>=(0..rows.div_ceil(chunk)).into_par_iter().map(|i|{
+            let lo=i*chunk;let hi=(lo+chunk).min(rows);
+            let small=OperandNoise{e:n.e[lo*32..hi*32].to_vec(),f:n.f.clone()};
+            Ok(quant.noisy_quantize_external25(&ints[lo*k..hi*k],&scales[lo*k/BLOCK_SIZE..hi*k/BLOCK_SIZE],&small,&norms[lo..hi],&external[lo*k..hi*k])?.noised_part)
+        }).collect();
+        let out=parts?.concat();
+        println!("[PREP25_STAGE] rows={rows} norms_s={norm_s:.6} noise_s={noise_s:.6} quant_s={:.6}",t.elapsed().as_secs_f64());
+        Ok(out)
+    };
+    let qa=build(a,&noise.a)?;
+    if !reuse{cache.qb=build(b,&noise.b)?;cache.seed_b=Some(seeds.b);}
+    Ok((qa,cache.qb.clone(),pp.jackpot_key(header),reuse))
+}
+pub fn ada_scan_noise_cpu25(e:&[u8],f:&[u8],m:usize,n:usize)->Result<Vec<f32>>{
+    use crate::v4::api::public_params::Device;
+    Device::B200.matmul_fp8_parallel(e,f,m,n,32)
+}

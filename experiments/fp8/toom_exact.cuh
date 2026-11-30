@@ -26,7 +26,7 @@ template<int B> static std::vector<uint8_t> toom_table14(){
         worst=std::max(worst,best);
         for(int j=0;j<5;++j){v[u*5+j]=uint8_t(qbest[j]);v[(u+128)*5+j]=uint8_t(-qbest[j]);}
     }
-    std::printf("[TOOM_TABLE] radix=%d finite=254 max_abs=%d\n",B,worst);
+    std::fprintf(stderr,"[TOOM_TABLE] radix=%d finite=254 max_abs=%d\n",B,worst);
     return v;
 }
 HD inline int signbyte14(uint8_t x){return int(x)-(x>=128?256:0);}

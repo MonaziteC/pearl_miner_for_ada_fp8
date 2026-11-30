@@ -13,6 +13,12 @@
 #include <chrono>
 #include <stdexcept>
 #include <algorithm>
+#include <memory>
+#include <iostream>
+#ifdef _WIN32
+#include <io.h>
+#include <fcntl.h>
+#endif
 
 #define HD __host__ __device__
 struct Term { uint32_t sig; int exp; bool neg; };
@@ -1103,10 +1109,58 @@ static bool native_cross16(int dev,const std::vector<uint8_t>& a,const std::vect
 #include "../../kernels/ada_v4_scan.cuh"
 #endif
 
+
+#ifdef PEARL_SCAN21
+static int noise_loop25(int dev){
+#ifdef _WIN32
+    _setmode(_fileno(stdin),_O_BINARY);_setmode(_fileno(stdout),_O_BINARY);
+#endif
+    ck(cudaSetDevice(dev));cudaDeviceProp prop{};ck(cudaGetDeviceProperties(&prop,dev));
+    const int maxm=2560,n=4096;bool native=prop.major==12;
+    Buffer<uint8_t> a(maxm*32),b(n*32),ad(maxm*32*5),bd(n*32*5),lut(256*5);
+    Buffer<Meta15> am(maxm),bm(n);Buffer<uint32_t> out(size_t(maxm)*n);
+    auto table=toom_table14<64>();ck(cudaMemcpy(lut.p,table.data(),table.size(),cudaMemcpyHostToDevice));
+    std::vector<uint8_t> ea(maxm*32),fb(n*32),last_f;
+    std::vector<uint32_t> host(size_t(maxm)*n);
+    for(;;){
+        uint32_t m=0;if(std::fread(&m,4,1,stdin)!=1){if(std::feof(stdin))return 0;throw std::runtime_error("noise header");}
+        if(!m)return 0;
+        if(m>uint32_t(maxm)||m%16)throw std::runtime_error("noise shape");
+        if(std::fread(ea.data(),1,m*32,stdin)!=m*32||std::fread(fb.data(),1,n*32,stdin)!=n*32)throw std::runtime_error("noise input truncated");
+        ck(cudaMemcpy(a.p,ea.data(),m*32,cudaMemcpyHostToDevice));
+        bool cached=last_f==fb;
+        if(!cached){ck(cudaMemcpy(b.p,fb.data(),n*32,cudaMemcpyHostToDevice));last_f=fb;}
+        if(native){
+            native_kernel<<<(m/16)*(n/8),32>>>(a.p,b.p,out.p,m,n,32,32);
+        }else{
+            encode15<5,2,16><<<(m*32+127)/128,128>>>(a.p,lut.p,ad.p,am.p,m,32);
+            if(!cached)encode15<5,2,8><<<(n*32+127)/128,128>>>(b.p,lut.p,bd.p,bm.p,n,32);
+            kernel15<4,64,1,1,2,0,true,true,false><<<((m/16)*(n/8)+3)/4,128>>>(a.p,b.p,ad.p,bd.p,am.p,bm.p,out.p,m,n,32,nullptr);
+        }
+        ck(cudaGetLastError());ck(cudaMemcpy(host.data(),out.p,size_t(m)*n*4,cudaMemcpyDeviceToHost));
+        // Deterministic exact reference spot check on each noise matrix.
+        for(int i=0;i<64;++i){size_t z=size_t(i)*(size_t(m)*n-1)/63;uint32_t ref=dot(ea.data()+z/n*32,fb.data()+z%n*32,32),got=host[z];if((got&0x7fffffffu)==0)got=0;if(got!=ref)throw std::runtime_error("GPU noise exact sample mismatch");}
+        if(std::fwrite(host.data(),4,size_t(m)*n,stdout)!=size_t(m)*n||std::fflush(stdout))throw std::runtime_error("noise output failed");
+        std::fprintf(stderr,"[NOISE25_GPU] device=%d rows=%u cols=%d cached_F=%d exact_samples=64 PASS\n",dev,m,n,int(cached));
+    }
+}
+#endif
+
 int main(int argc,char** argv){
  std::setvbuf(stdout,nullptr,_IONBF,0);std::setvbuf(stderr,nullptr,_IONBF,0);
  try{
 #ifdef PEARL_SCAN21
+    if(argc==3&&std::string(argv[1])=="--noise-loop25")return noise_loop25(std::stoi(argv[2]));
+    if(argc==3&&std::string(argv[1])=="--scan-loop25"){
+        int dev=std::stoi(argv[2]);std::string dir,mode="AUTO";
+        while(std::getline(std::cin,dir)&&!dir.empty()){
+            int rc=production_scan21(dir,false,dir,dev,mode);
+            if(rc)return rc;
+            std::ifstream in(dir+"/worker-stats.txt");if(!(in>>mode))throw std::runtime_error("worker stats missing");
+            std::printf("[GPU_DONE25] %s\n",mode.c_str());
+        }
+        return 0;
+    }
     if(argc==2&&std::string(argv[1])=="--list-gpus"){int dc=0;ck(cudaGetDeviceCount(&dc));for(int i=0;i<dc;++i){cudaDeviceProp d{};ck(cudaGetDeviceProperties(&d,i));if((d.major==8&&d.minor==9)||(d.major==12&&d.minor==0))std::printf("GPU23 ordinal=%d name=%s sm=%d%d\n",i,d.name,d.major,d.minor);}return 0;}
     if(argc==6&&std::string(argv[1])=="--scan-worker")return production_scan21(argv[2],false,argv[3],std::stoi(argv[4]),argv[5]);
     if(argc==4&&std::string(argv[1])=="--scan")return production_scan21(argv[2],false,argv[3]);
