@@ -1,4 +1,4 @@
-name: Pearl V4 local miner V28
+name: Pearl V4 local miner V29
 on:
   push:
     branches: [main]
@@ -20,16 +20,6 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: pearl-research-labs/pearl
-          ref: '78adf84e71ac24abc01f0174882a6efd329daf4c'
-          path: official
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: official/zk-pow -> target
       - uses: actions/cache@v4
         id: oracle-cache
         with:
@@ -37,6 +27,19 @@ jobs:
             scan_job/
             v4-official-linux
           key: prl-oracle-v26-linux-78adf84-${{ hashFiles('experiments/v4bridge/official_cli.rs','experiments/v4bridge/official_export.rs','experiments/v4bridge/prepare_official.py') }}
+      - uses: actions/checkout@v4
+        if: steps.oracle-cache.outputs.cache-hit != 'true'
+        with:
+          repository: pearl-research-labs/pearl
+          ref: '78adf84e71ac24abc01f0174882a6efd329daf4c'
+          path: official
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.oracle-cache.outputs.cache-hit != 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.oracle-cache.outputs.cache-hit != 'true'
+        with:
+          workspaces: official/zk-pow -> target
       - name: Generate one committed dense V4 mining job
         if: steps.oracle-cache.outputs.cache-hit != 'true'
         run: |
@@ -152,7 +155,7 @@ jobs:
           Remove-Item dist/logs -Recurse -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V4-Local-Miner-028-Windows-OneClick
+          name: Pearl-V4-Local-Miner-029-Windows-OneClick
           path: dist/
           if-no-files-found: error
   verifier-windows:
@@ -160,24 +163,28 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: verifier-cache
+        with:
+          path: v4-official.exe
+          key: prl-verifier-v26-win2022-78adf84-${{ hashFiles('experiments/v4bridge/official_cli.rs','experiments/v4bridge/official_export.rs','experiments/v4bridge/prepare_official.py') }}
       - uses: actions/checkout@v4
+        if: steps.verifier-cache.outputs.cache-hit != 'true'
         with:
           repository: pearl-research-labs/pearl
           ref: '78adf84e71ac24abc01f0174882a6efd329daf4c'
           path: official
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.verifier-cache.outputs.cache-hit != 'true'
       - uses: ilammy/msvc-dev-cmd@v1
+        if: steps.verifier-cache.outputs.cache-hit != 'true'
         with:
           arch: x64
       - uses: Swatinem/rust-cache@v2
+        if: steps.verifier-cache.outputs.cache-hit != 'true'
         with:
           workspaces: official/zk-pow -> target
-      - uses: actions/cache@v4
-        id: verifier-cache
-        with:
-          path: v4-official.exe
-          key: prl-verifier-v26-win2022-78adf84-${{ hashFiles('experiments/v4bridge/official_cli.rs','experiments/v4bridge/official_export.rs','experiments/v4bridge/prepare_official.py') }}
       - name: Build independent official verifier CLI
         if: steps.verifier-cache.outputs.cache-hit != 'true'
         shell: pwsh
