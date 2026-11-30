@@ -1,13 +1,17 @@
-name: Pearl V4 local miner V25
+name: Pearl V4 local miner V26
 on:
   push:
     branches: [main]
     paths:
       - 'experiments/v4bridge/**'
+      - 'experiments/fp8/**'
       - 'kernels/ada_v4_scan.cuh'
       - 'kernels/f780.cu'
       - '.github/workflows/official-v4-benchmark.yml'
   workflow_dispatch:
+concurrency:
+  group: pearl-v4-local-miner-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -26,7 +30,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: official/zk-pow -> target
+      - uses: actions/cache@v4
+        id: oracle-cache
+        with:
+          path: |
+            scan_job/
+            v4-official-linux
+          key: prl-oracle-v26-linux-78adf84-${{ hashFiles('experiments/v4bridge/official_cli.rs','experiments/v4bridge/official_export.rs','experiments/v4bridge/prepare_official.py') }}
       - name: Generate one committed dense V4 mining job
+        if: steps.oracle-cache.outputs.cache-hit != 'true'
         run: |
           python3 experiments/v4bridge/prepare_official.py official
           cd official/zk-pow
@@ -45,12 +57,61 @@ jobs:
             scan_job/
             v4-official-linux
           if-no-files-found: error
-  gpu-windows:
-    needs: [oracle, verifier-windows]
+  compile-gpu:
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
       - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Runner toolchain fingerprint
+        id: image
+        shell: pwsh
+        run: |
+          "version=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      - name: Restore exact CUDA executable
+        id: engine
+        uses: actions/cache@v4
+        with:
+          path: build/fp8-engine.exe
+          key: prl-engine-v26-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('experiments/fp8/**','experiments/v4bridge/*.cuh','kernels/**') }}
+      - name: Restore exact original native object
+        id: native
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: build/f780.obj
+          key: prl-f780-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('kernels/f780.cu') }}
+      - uses: Jimver/cuda-toolkit@v0.2.36
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          arch: x64
+      - name: Compile only changed CUDA components
+        if: steps.engine.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          if (!(Test-Path build/f780.obj)) {
+            nvcc -O3 -std=c++20 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o build/f780.obj
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          nvcc -O3 -std=c++17 -DPEARL_SCAN21 -cudart static -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 experiments/fp8/probe.cu build/f780.obj -o build/fp8-engine.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpu-engine-v26
+          path: build/fp8-engine.exe
+          if-no-files-found: error
+  gpu-windows:
+    needs: [oracle, verifier-windows, compile-gpu]
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
@@ -60,21 +121,16 @@ jobs:
         with:
           name: official-v4-verifier-windows
           path: dist
-      - uses: Jimver/cuda-toolkit@v0.2.36
+      - uses: actions/download-artifact@v4
         with:
-          cuda: '12.8.1'
-          method: 'network'
-          sub-packages: '["nvcc","cudart"]'
+          name: gpu-engine-v26
+          path: dist
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - name: Compile Ada scanner and original native f780, CPU gate
+      - name: CPU gate and compile launcher
         shell: pwsh
         run: |
-          nvcc -O3 -std=c++20 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o f780.obj
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          nvcc -O3 -std=c++17 -DPEARL_SCAN21 -cudart static -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 experiments/fp8/probe.cu f780.obj -o dist/fp8-engine.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./dist/fp8-engine.exe --scan-cpu dist/scan_job
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cl /nologo /O2 /MT /EHsc /std:c++17 /DUNICODE /D_UNICODE experiments/v4bridge/launcher.cpp /Fe:dist/Pearl-V4-Test.exe /link comdlg32.lib
@@ -94,7 +150,7 @@ jobs:
           Remove-Item dist/logs -Recurse -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V4-Local-Miner-025-Windows-OneClick
+          name: Pearl-V4-Local-Miner-026-Windows-OneClick
           path: dist/
           if-no-files-found: error
   verifier-windows:
@@ -115,7 +171,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: official/zk-pow -> target
+      - uses: actions/cache@v4
+        id: verifier-cache
+        with:
+          path: v4-official.exe
+          key: prl-verifier-v26-win2022-78adf84-${{ hashFiles('experiments/v4bridge/official_cli.rs','experiments/v4bridge/official_export.rs','experiments/v4bridge/prepare_official.py') }}
       - name: Build independent official verifier CLI
+        if: steps.verifier-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           python experiments/v4bridge/prepare_official.py official
