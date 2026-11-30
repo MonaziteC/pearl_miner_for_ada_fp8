@@ -94,7 +94,7 @@ static int execute(bool selftest){
     Log log(logfile);
     bool ok=false;
     try{
-        log.line("Pearl V4 Miner Scan 0.21 - one-click edition");
+        log.line("Pearl V4 Miner Scan 0.22 - one-click edition");
         log.line("[RUN] "+std::string(stamp));
         log.line("[LOG] "+logfile.generic_string());
         if(!fs::is_regular_file("fp8-engine.exe")||!fs::is_regular_file("v4-official.exe")||

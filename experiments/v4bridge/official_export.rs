@@ -69,3 +69,8 @@ pub fn ada_scan_digest(header:&IncompleteBlockHeader,proof:&PlainProofV4)->Resul
     let msg=xor_fold_extract(&v,&lane_assignment(h,w));
     Ok(compute_jackpot_ticket(&pp.noise_seeds(header).a,&msg).jackpot)
 }
+
+// Public benchmark adapter calls existing crate-private transcript functions unchanged.
+pub fn ada_scan_keys(header:&IncompleteBlockHeader,parent:&crate::v4::api::primitives::BlockHeader)->([u8;32],[u8;32]){
+    (crate::v4::api::transcript::key_a(header),crate::v4::api::transcript::key_b(parent))
+}

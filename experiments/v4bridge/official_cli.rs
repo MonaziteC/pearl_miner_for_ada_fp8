@@ -81,7 +81,7 @@ mod production {
     use zk_pow::v4::api::{
         prequant::BLOCK_SIZE,primitives::Sides,
         public_params::{CommonParams,HashId,JobParams,OperandParams,Quant},
-        transcript::{key_a,key_b},verify::{ada_scan_inputs,ada_scan_digest},
+        verify::{ada_scan_keys,ada_scan_inputs,ada_scan_digest},
     };
     const M:usize=1600;const N:usize=2560;const K:usize=4096;
     const H:usize=16;const W:usize=32;
@@ -93,7 +93,7 @@ mod production {
         let parent=BlockHeader::default();
         ensure!(header.prev_block==parent.block_hash(),"unexpected parent");
         let scale=|rows:usize| (0..rows*K/BLOCK_SIZE).flat_map(|_|0x3f80u16.to_le_bytes()).collect::<Vec<u8>>();
-        let ka=key_a(&header);let kb=key_b(&parent);
+        let (ka,kb)=ada_scan_keys(&header,&parent);
         let tree=|x:&[u8],key| MerkleTree::with_chunk_len(&HASH.pad(x),key,HASH.chunk_len());
         let job=JobParams{ancestor_header:parent,common:CommonParams{k:K as u32,r:32,quant:Quant::Fp8E4M3Prequant,device:Device::B200},
             operands:Sides{a:OperandParams{num_rows:M as u32,hash_id:HASH,tile_size:H as u32},b:OperandParams{num_rows:N as u32,hash_id:HASH,tile_size:W as u32}},moe:None};
@@ -110,7 +110,7 @@ mod production {
           values:Sides{a:opening(&t.av,M,K,tr*H,H)?,b:opening(&t.bv,N,K,tc*W,W)?},
           scales:Sides{a:opening(&t.as_,M,2*K/BLOCK_SIZE,tr*H,H)?,b:opening(&t.bs,N,2*K/BLOCK_SIZE,tc*W,W)?},moe_witness:None})
     }
-    pub fn gen(dir:&Path)->Result<()>{
+    pub fn generate_scan(dir:&Path)->Result<()>{
         fs::create_dir_all(dir)?;
         let mut rng=rand::rng();
         let mut random=|n:usize|{let mut x=vec![0;n];for v in &mut x{let q=rng.next_u32();*v=((q&127)as i16+((q>>16)&127)as i16-127)as i8 as u8;}x};
@@ -171,7 +171,7 @@ mod production {
 fn main()->Result<()>{
     let args:Vec<String>=std::env::args().collect();
     match args.get(1).map(String::as_str){
-        Some("scan-generate") if args.len()==3 => production::gen(Path::new(&args[2])),
+        Some("scan-generate") if args.len()==3 => production::generate_scan(Path::new(&args[2])),
         Some("scan-verify") if args.len()==4 => production::check(Path::new(&args[2]),Path::new(&args[3])),
         Some("generate") if args.len()==4 => generate(Path::new(&args[2]),args[3].parse()?),
         Some("verify") if args.len()==4 => verify(Path::new(&args[2]),Path::new(&args[3])),
