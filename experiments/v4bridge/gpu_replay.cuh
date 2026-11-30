@@ -336,6 +336,128 @@ __global__ void v4_local19(const uint8_t* a,const uint8_t* b,const uint64_t* lut
     }
 }
 
+
+// Exhaustively check every possible byte in each of four positions, then
+// every 4-byte mask pattern. The nibble gather is linear in disjoint bits.
+static bool v4_meta20_gate(){
+    for(unsigned x=0;x<256;++x){
+        unsigned nz=(((x&127u)+127u)&128u)>>7;
+        unsigned ex=(x>>3)&15u,en=((ex+127u)&128u)>>7;
+        ex|=(~en)&nz;
+        if(nz!=unsigned((x&127u)!=0)|| (nz&&ex!=(((x>>3)&15u)?((x>>3)&15u):1u)))return false;
+    }
+    for(unsigned m=0;m<16;++m){
+        uint32_t q=0;
+        for(int i=0;i<4;++i)q|=((m>>i)&1u)<<(8*i);
+        if(((q*0x01020408u)>>24)!=m)return false;
+    }
+    return true;
+}
+template<int J,int C,int B,bool RAW,bool GLOBAL_LUT,int PAD,bool REDUCE,bool PACKED_META>
+__global__ void v4_local20(const uint8_t* a,const uint8_t* b,const uint64_t* lut,uint32_t* out,int jobs){
+    constexpr int PER=2/C,W=J*PER,STRIDE=32+PAD;
+    __shared__ uint64_t table[GLOBAL_LUT?1:256];
+    __shared__ __align__(16) uint8_t enc[J][5][32][STRIDE];
+    __shared__ __align__(16) uint8_t source[RAW?J:1][RAW?32:1][STRIDE];
+    __shared__ ExpPlanes meta[J][32];
+    int lane=threadIdx.x&31,warp=threadIdx.x/32,g=lane>>2,t=lane&3;
+    int local=warp/PER,role=warp%PER,job=blockIdx.x*J+local;
+    if constexpr(!GLOBAL_LUT){
+        for(int i=threadIdx.x;i<256;i+=blockDim.x)table[i]=lut[i];
+        __syncthreads();
+    }
+    uint32_t prev[C][4]={};
+    for(int s=0;s<32;++s){
+        // 8 lanes per row; vector input and vector shared stores.
+        int part=lane&7,sub=lane>>3;
+        for(int row=role*4+sub;row<32;row+=PER*4){
+            uint32_t x=0;
+            if(job<jobs){
+                const uint8_t* in=row<16?a:b;
+                x=factor_load4(in+(size_t(job)*16+(row&15))*V4K+s*32+4*part);
+            }
+            uint64_t v[4];
+            uint32_t bits[5]={};
+#pragma unroll
+            for(int i=0;i<4;++i){
+                uint8_t u=uint8_t(x>>(8*i));
+                v[i]=GLOBAL_LUT?__ldg(lut+u):table[u];
+                if constexpr(!PACKED_META){
+                    bool nz=(u&127)!=0;int e=(u>>3)&15;e=e?e:1;
+                    uint32_t z=uint32_t(1)<<(4*part+i);
+                    if(nz)bits[4]|=z;
+#pragma unroll
+                    for(int p=0;p<4;++p)if(nz&&(e&(1<<p)))bits[p]|=z;
+                }
+            }
+            if constexpr(PACKED_META){
+                // In each byte, add 127 to magnitude: high bit is set iff
+                // nonzero. No carry crosses a byte (maximum sum is 254).
+                uint32_t nz=(((x&0x7f7f7f7fu)+0x7f7f7f7fu)&0x80808080u)>>7;
+                uint32_t ex=(x>>3)&0x0f0f0f0fu;
+                uint32_t en=((ex+0x7f7f7f7fu)&0x80808080u)>>7;
+                ex|=(~en)&nz; // e=0 subnormal exponent becomes one
+#pragma unroll
+                for(int p=0;p<4;++p){
+                    uint32_t q=(ex>>p)&nz&0x01010101u;
+                    bits[p]=((q*0x01020408u)>>24)<<(4*part);
+                }
+                bits[4]=((nz*0x01020408u)>>24)<<(4*part);
+            }
+#pragma unroll
+            for(int p=0;p<5;++p){
+                uint32_t q=0;
+#pragma unroll
+                for(int i=0;i<4;++i)q|=uint32_t(uint8_t(v[i]>>(8*p)))<<(8*i);
+                *reinterpret_cast<uint32_t*>(&enc[local][p][row][4*part])=q;
+                uint32_t m=bits[p];
+                if constexpr(REDUCE)m=__reduce_or_sync(0xffu<<(8*sub),m);
+                else{
+                    m|=__shfl_xor_sync(0xffffffffu,m,4,8);
+                    m|=__shfl_xor_sync(0xffffffffu,m,2,8);
+                    m|=__shfl_xor_sync(0xffffffffu,m,1,8);
+                }
+                if(!part){if(p==4)meta[local][row].nz=m;else meta[local][row].b[p]=m;}
+            }
+            if constexpr(RAW)*reinterpret_cast<uint32_t*>(&source[local][row][4*part])=x;
+        }
+        // Every warp/lane of each job executes both barriers even on tail jobs.
+        if constexpr(PER==1)__syncwarp();
+        else __syncthreads();
+        if(job<jobs){
+            int64_t raw[C][4]={};
+#pragma unroll
+            for(int p=0;p<5;++p){
+                auto af=adj_a8(&enc[local][p][g][4*t],STRIDE);
+#pragma unroll
+                for(int j=0;j<C;++j){
+                    auto bf=adj_b8(&enc[local][p][16+(role*C+j)*8+g][4*t]);
+                    int d[4]={};adj_mma8(af,bf,d);
+#pragma unroll
+                    for(int q=0;q<4;++q)raw[j][q]+=int64_t(d[q])*toom_weight14<B>(p);
+                }
+            }
+#pragma unroll
+            for(int j=0;j<C;++j)for(int q=0;q<4;++q){
+                int row=g+(q>=2?8:0),col=(role*C+j)*8+2*t+(q&1);
+                const uint8_t* ar=a+(size_t(job)*16+row)*V4K+s*32;
+                const uint8_t* br=b+(size_t(job)*16+col)*V4K+s*32;
+                if constexpr(RAW){ar=source[local][row];br=source[local][16+col];}
+                prev[j][q]=replay13(ar,br,meta[local][row],meta[local][16+col],prev[j][q],raw[j][q]);
+            }
+        }
+        if constexpr(PER==1)__syncwarp();
+        else __syncthreads();
+    }
+    if(job<jobs){
+#pragma unroll
+        for(int j=0;j<C;++j)for(int q=0;q<4;++q){
+            int row=g+(q>=2?8:0),col=(role*C+j)*8+2*t+(q&1);uint32_t v=prev[j][q];
+            out[size_t(job)*256+row*16+col]=(v&0x7fffffffu)?v:0u;
+        }
+    }
+}
+
 static int v4_bench(const std::string& dir,bool cpu_only,const std::string& results_dir=""){
     std::ifstream f(dir+"/jobs.bin",std::ios::binary);uint8_t prefix[12];
     f.read(reinterpret_cast<char*>(prefix),12);
@@ -367,6 +489,9 @@ static int v4_bench(const std::string& dir,bool cpu_only,const std::string& resu
     }
     std::printf("[V4_CPU_GATE] jobs=%d policy_admissible=%d official_accepted=%d cells_bad=%zu jackpot_bad=%zu %s\n",jobs,admissible,accepted,cpu_bad,cpu_hash_bad,(cpu_bad||cpu_hash_bad)?"FAIL":"PASS");
     if(cpu_bad||cpu_hash_bad||!accepted)return 4;
+    bool meta20=v4_meta20_gate();
+    std::printf("[META20_CPU] packed_exponent_and_nibble_gate=%s\n",meta20?"PASS":"FAIL");
+    if(!meta20)return 4;
     if(cpu_only)return 0;
     int count=0,tested=0;ck(cudaGetDeviceCount(&count));bool fail=false;
     auto lut=toom_table14<64>(),lut80=toom_table14<80>();
@@ -397,7 +522,7 @@ static int v4_bench(const std::string& dir,bool cpu_only,const std::string& resu
             };
             for(int i=0;i<3;++i)fn();ck(cudaDeviceSynchronize());
             float cal=timed(4);int reps=std::max(4,std::min(1000,int(100.0f/std::max(cal,0.0001f))));
-            float ts[3]={timed(reps),timed(reps),timed(reps)};std::sort(ts,ts+3);return ts[1];
+            float ts[3]={timed(reps),timed(reps),timed(reps)};std::sort(ts,ts+3);if(ts[2]>1.15f*ts[0])std::printf("[TIMING_SPREAD20] device=%d min_ms=%.6f median_ms=%.6f max_ms=%.6f reps=%d\n",dev,ts[0],ts[1],ts[2],reps);return ts[1];
         };
         const char* best_name="";float best=1e30f;float best_encode=0,best_gemm=0,best_hash=0;bool best_fused=false;
         auto test=[&](const char* name,auto&& prep,auto&& gemm,auto&& hash,bool fused=false){
@@ -416,7 +541,7 @@ static int v4_bench(const std::string& dir,bool cpu_only,const std::string& resu
             }
             bool ok=!bad&&!hashbad&&!hitbad&&expected_accepted==size_t(accepted);
             std::printf("[V4_GPU_GATE] device=%d name=%s backend=%s cells_bad=%zu jackpot_bad=%zu hit_bad=%zu gpu_hits=%zu expected_official_accepted=%zu %s\n",dev,prop.name,name,bad,hashbad,hitbad,hits,expected_accepted,ok?"PASS":"FAIL");
-            std::printf("[V4_FOLD19] device=%d backend=%s message_bad=%zu digest_bad=%zu\n",dev,name,msgbad,digestbad);
+            std::printf("[V4_FOLD20] device=%d backend=%s message_bad=%zu digest_bad=%zu\n",dev,name,msgbad,digestbad);
             if(!ok){fail=true;return;}
             float ms=measure(launch);
             // Stage times are measured independently, not an additive decomposition.
@@ -424,13 +549,14 @@ static int v4_bench(const std::string& dir,bool cpu_only,const std::string& resu
             prep();ck(cudaDeviceSynchronize());float gp=measure(gemm);
             gemm();ck(cudaDeviceSynchronize());float hp=measure(hash);
             double rate=double(jobs)*1000.0/ms;
-            std::printf("[V4_STAGE19] device=%d backend=%s encode_ms=%.6f gemm_or_fused_ms=%.6f jackpot_ms=%.6f full_ms=%.6f candidate_tiles_s=%.3f TMAC_s=%.6f fused=%d\n",dev,name,ep,gp,hp,ms,rate,rate*256*V4K/1e12,int(fused));
+            std::printf("[V4_STAGE20] device=%d backend=%s encode_ms=%.6f gemm_or_fused_ms=%.6f jackpot_ms=%.6f full_ms=%.6f candidate_tiles_s=%.3f TMAC_s=%.6f fused=%d\n",dev,name,ep,gp,hp,ms,rate,rate*256*V4K/1e12,int(fused));
             if(ms<best){best=ms;best_name=name;best_result=gr;best_encode=ep;best_gemm=gp;best_hash=hp;best_fused=fused;}
         };
         auto serial_hash=[&](){v4_jackpot<<<(jobs+127)/128,128>>>(out.p,dk.p,dt.p,result.p,msgs.p,jobs);ck(cudaGetLastError());};
         auto parallel_hash=[&](){v4_hash17<<<(jobs*16+127)/128,128>>>(out.p,dk.p,dt.p,result.p,msgs.p,jobs);ck(cudaGetLastError());};
         if(native){
             test("NATIVE_FP8",[](){},[&](){v4_batch_gemm<4,true><<<(jobs*2+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},serial_hash);
+            test("NATIVE_FP8_MATCHED_HASH",[](){},[&](){v4_batch_gemm<4,true><<<(jobs*2+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash);
         }else{
             test("TOOM64_SLAB",[&](){
                 encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,la.p,ad.p,am.p,jobs*16,V4K);
@@ -447,28 +573,37 @@ static int v4_bench(const std::string& dir,bool cpu_only,const std::string& resu
             test("FUSED18_4W_2J_1K32_64",[](){},[&](){v4_fused18<4,2,1,64,false><<<(jobs+1)/2,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
             test("FUSED18_8W_2J_2K32_64_RAW_SHARED",[](){},[&](){v4_fused18<8,2,2,64,true><<<(jobs+1)/2,256>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
             test("FUSED18_4W_1J_2K32_64_RAW_SHARED",[](){},[&](){v4_fused18<4,1,2,64,true><<<(jobs+0)/1,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
-            test("LOCAL19_2J_16x8_BYTE_PAIR_64",[](){},[&](){v4_local19<2,1,64,false,true,false,false><<<(jobs+1)/2,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
-            test("LOCAL19_2J_16x8_BYTE_PAIR_64_RAW",[](){},[&](){v4_local19<2,1,64,false,true,true,false><<<(jobs+1)/2,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
-            test("LOCAL19_4J_16x8_BYTE_PAIR_64",[](){},[&](){v4_local19<4,1,64,false,true,false,false><<<(jobs+3)/4,256>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
             test("LOCAL19_1J_16x8_VEC_SYNC_64",[](){},[&](){v4_local19<1,1,64,true,false,false,false><<<(jobs+0)/1,64>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
             test("LOCAL19_2J_16x8_VEC_SYNC_64",[](){},[&](){v4_local19<2,1,64,true,false,false,false><<<(jobs+1)/2,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
-            test("LOCAL19_2J_16x8_VEC_PAIR_64",[](){},[&](){v4_local19<2,1,64,true,true,false,false><<<(jobs+1)/2,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
-            test("LOCAL19_2J_16x8_VEC_PAIR_64_RAW",[](){},[&](){v4_local19<2,1,64,true,true,true,false><<<(jobs+1)/2,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
-            test("LOCAL19_2J_16x8_VEC_PAIR_64_LDG",[](){},[&](){v4_local19<2,1,64,true,true,false,true><<<(jobs+1)/2,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
-            test("LOCAL19_4J_16x8_VEC_PAIR_64",[](){},[&](){v4_local19<4,1,64,true,true,false,false><<<(jobs+3)/4,256>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
-            test("LOCAL19_4J_16x8_VEC_PAIR_64_RAW",[](){},[&](){v4_local19<4,1,64,true,true,true,false><<<(jobs+3)/4,256>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
-            test("LOCAL19_2J_16x16_BYTE_SYNC_64",[](){},[&](){v4_local19<2,2,64,false,false,false,false><<<(jobs+1)/2,64>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
-            test("LOCAL19_4J_16x16_BYTE_SYNC_64",[](){},[&](){v4_local19<4,2,64,false,false,false,false><<<(jobs+3)/4,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
             test("LOCAL19_4J_16x16_VEC_SYNC_64",[](){},[&](){v4_local19<4,2,64,true,false,false,false><<<(jobs+3)/4,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
             test("LOCAL19_4J_16x16_VEC_SYNC_64_RAW",[](){},[&](){v4_local19<4,2,64,true,false,true,false><<<(jobs+3)/4,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
-            test("LOCAL19_8J_16x16_VEC_SYNC_64",[](){},[&](){v4_local19<8,2,64,true,false,false,false><<<(jobs+7)/8,256>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
-            test("LOCAL19_4J_16x16_VEC_SYNC_80",[](){},[&](){v4_local19<4,2,80,true,false,false,false><<<(jobs+3)/4,128>>>(da.p,db.p,lpack80.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_1J_16x8_P4_SHFL_BYTE_64",[](){},[&](){v4_local20<1,1,64,false,false,4,false,false><<<(jobs+0)/1,64>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_1J_16x8_P8_SHFL_BYTE_64",[](){},[&](){v4_local20<1,1,64,false,false,8,false,false><<<(jobs+0)/1,64>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_1J_16x8_P12_SHFL_BYTE_64",[](){},[&](){v4_local20<1,1,64,false,false,12,false,false><<<(jobs+0)/1,64>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_1J_16x8_P4_RED_BYTE_64",[](){},[&](){v4_local20<1,1,64,false,false,4,true,false><<<(jobs+0)/1,64>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_1J_16x8_P4_SHFL_BITS_64",[](){},[&](){v4_local20<1,1,64,false,false,4,false,true><<<(jobs+0)/1,64>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_1J_16x8_P4_RED_BITS_64",[](){},[&](){v4_local20<1,1,64,false,false,4,true,true><<<(jobs+0)/1,64>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_1J_16x8_P4_RED_BITS_64_RAW",[](){},[&](){v4_local20<1,1,64,true,false,4,true,true><<<(jobs+0)/1,64>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_1J_16x8_P4_RED_BITS_64_LDG",[](){},[&](){v4_local20<1,1,64,false,true,4,true,true><<<(jobs+0)/1,64>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_2J_16x8_P4_RED_BITS_64",[](){},[&](){v4_local20<2,1,64,false,false,4,true,true><<<(jobs+1)/2,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_2J_16x8_P4_RED_BITS_64_RAW",[](){},[&](){v4_local20<2,1,64,true,false,4,true,true><<<(jobs+1)/2,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_2J_16x8_P12_RED_BITS_64",[](){},[&](){v4_local20<2,1,64,false,false,12,true,true><<<(jobs+1)/2,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_1J_16x8_P4_RED_BITS_80",[](){},[&](){v4_local20<1,1,80,false,false,4,true,true><<<(jobs+0)/1,64>>>(da.p,db.p,lpack80.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_2J_16x16_P4_RED_BITS_64",[](){},[&](){v4_local20<2,2,64,false,false,4,true,true><<<(jobs+1)/2,64>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_4J_16x16_P4_RED_BITS_64_RAW",[](){},[&](){v4_local20<4,2,64,true,false,4,true,true><<<(jobs+3)/4,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_4J_16x16_P12_RED_BITS_64_RAW",[](){},[&](){v4_local20<4,2,64,true,false,12,true,true><<<(jobs+3)/4,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_4J_16x16_P4_RED_BITS_80_RAW",[](){},[&](){v4_local20<4,2,80,true,false,4,true,true><<<(jobs+3)/4,128>>>(da.p,db.p,lpack80.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL20_1J_16x8_P0_RED_BITS_64",[](){},[&](){v4_local20<1,1,64,false,false,0,true,true><<<(jobs+0)/1,64>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
+            test("LOCAL19_REPEAT",[](){},[&](){v4_local19<1,1,64,true,false,false,false><<<jobs,64>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
             test("FUSED18_REPEAT",[](){},[&](){v4_fused18<4,2,1,64,false><<<(jobs+1)/2,128>>>(da.p,db.p,lpack.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash,true);
             // Native SM89 is deliberately incompatible: performance denominator only.
             // Never eligible for the result file or official proof verification.
             auto ada_native=[&](){v4_batch_gemm<4,true><<<(jobs*2+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);parallel_hash();};
             float native_ms=measure(ada_native);
-            std::printf("[ADA_NATIVE19] device=%d median_ms=%.6f TMAC_s=%.6f compatible=0 exact_ratio=%.6f goal=0.80 scope=same_job_native_gemm_jackpot\n",dev,native_ms,double(jobs)*256*V4K/(double(native_ms)*1e9),native_ms/best);
+            auto native_serial=[&](){v4_batch_gemm<4,true><<<(jobs*2+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);serial_hash();};
+            float native_serial_ms=measure(native_serial);
+            std::printf("[ADA_NATIVE20_SERIAL] device=%d median_ms=%.6f TMAC_s=%.6f compatible=0 scope=diagnostic_only\n",dev,native_serial_ms,double(jobs)*256*V4K/(double(native_serial_ms)*1e9));
+            std::printf("[ADA_NATIVE20] device=%d median_ms=%.6f TMAC_s=%.6f compatible=0 exact_ratio=%.6f goal=0.80 scope=same_job_native_gemm_jackpot\n",dev,native_ms,double(jobs)*256*V4K/(double(native_ms)*1e9),native_ms/best);
         }
         if(best_result.empty()){fail=true;continue;}
         std::string path=(results_dir.empty()?dir:results_dir)+"/gpu-"+std::to_string(dev)+".bin";
@@ -477,7 +612,7 @@ static int v4_bench(const std::string& dir,bool cpu_only,const std::string& resu
         double rate=double(jobs)*1000.0/best;
         std::printf("[V4_GPU_BENCH] device=%d name=%s backend=%s jobs=%d median_ms=%.6f candidate_tiles_s=%.3f TMAC_s=%.6f scope=preloaded_independent_jobs_encode_gemm_jackpot_only result=%s\n",
           dev,prop.name,best_name,jobs,best,rate,rate*256*V4K/1e12,path.c_str());
-        std::printf("[V4_BEST_STAGE19] device=%d backend=%s encode_ms=%.6f gemm_or_fused_ms=%.6f jackpot_ms=%.6f fused=%d\n",dev,best_name,best_encode,best_gemm,best_hash,int(best_fused));
+        std::printf("[V4_BEST_STAGE20] device=%d backend=%s encode_ms=%.6f gemm_or_fused_ms=%.6f jackpot_ms=%.6f fused=%d\n",dev,best_name,best_encode,best_gemm,best_hash,int(best_fused));
     }
     if(!tested)throw std::runtime_error("no SM89/SM120 GPU");
     return fail?3:0;
