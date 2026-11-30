@@ -31,6 +31,7 @@ jobs:
           python3 experiments/v4bridge/prepare_official.py official
           cd official/zk-pow
           cargo run --locked --release --example ada_v4_bridge -- scan-generate ../../scan_job
+          cargo run --locked --release --example ada_v4_bridge -- local-parser-test
           touch ../../scan_job/empty-share-test.bin
           cargo run --locked --release --example ada_v4_bridge -- scan-check-shares ../../scan_job ../../scan_job/empty-share-test.bin
           rm ../../scan_job/empty-share-test.bin
@@ -91,7 +92,7 @@ jobs:
           Remove-Item dist/logs -Recurse -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V4-Local-Miner-023-Windows-OneClick
+          name: Pearl-V4-Local-Miner-0231-Windows-OneClick
           path: dist/
           if-no-files-found: error
   verifier-windows:
@@ -121,6 +122,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
           Copy-Item official/zk-pow/target/release/examples/ada_v4_bridge.exe v4-official.exe
+          ./v4-official.exe local-parser-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: official-v4-verifier-windows

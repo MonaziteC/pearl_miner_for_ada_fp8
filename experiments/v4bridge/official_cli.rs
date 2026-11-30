@@ -209,15 +209,37 @@ mod local23 {
         ensure!(s.len()%2==0&&s.is_ascii(),"bad hex");
         (0..s.len()).step_by(2).map(|i|u8::from_str_radix(&s[i..i+2],16).map_err(Into::into)).collect()
     }
-    fn hash(s:&str)->Result<[u8;32]>{unhex(s)?.try_into().map_err(|_|anyhow::anyhow!("bad hash length"))}
+    fn hash(s:&str,field:&str)->Result<[u8;32]>{
+        ensure!(s.len()==64,"invalid {field}: expected 64 hex chars, got {}",s.len());
+        unhex(s).with_context(||format!("invalid hex in {field}"))?.try_into().map_err(|_|anyhow::anyhow!("invalid {field} length"))
+    }
+    // At pinned Pearl rpcserver.go, coinbasetxn.Hash is TxHash(), not
+    // WitnessHash(); TxID is left at its empty zero value. Normal
+    // transactions.Hash IS WitnessHash(), so never fallback for them.
+    fn coinbase_id(v:&Value)->Result<[u8;32]>{
+        if let Some(id)=v["txid"].as_str().filter(|s|!s.is_empty()){
+            return hash(id,"coinbasetxn.txid");
+        }
+        hash(strfield(v,"hash")?,"coinbasetxn.hash (Pearl legacy TxHash)")
+    }
+    pub fn parser_test()->Result<()>{
+        let id="0123456789abcdef".repeat(4);
+        let legacy=json!({"txid":"","hash":id});
+        let modern=json!({"txid":id,"hash":"ff".repeat(32)});
+        ensure!(coinbase_id(&legacy)?==coinbase_id(&modern)?,"coinbase fallback mismatch");
+        ensure!(coinbase_id(&json!({"txid":"bad","hash":id})).is_err(),"malformed explicit txid accepted");
+        ensure!(coinbase_id(&json!({"txid":"","hash":""})).is_err(),"empty hash accepted");
+        ensure!(coinbase_id(&json!({"hash":"gg".repeat(32)})).is_err(),"invalid hex accepted");
+        println!("[POOL_PARSER_TEST] legacy_empty_txid modern_txid malformed_hash PASS");Ok(())
+    }
     fn strfield<'a>(v:&'a Value,k:&str)->Result<&'a str>{v[k].as_str().with_context(||format!("missing template {k}"))}
     fn template(n:&Node)->Result<(IncompleteBlockHeader,BlockHeader,String,u64)>{
         let v=n.rpc("getblocktemplate",&[r#"{"capabilities":["coinbasetxn"]}"#])?;
         ensure!(v["requiredcertversion"].as_u64()==Some(4),"node not on V4");
         let prev=strfield(&v,"previousblockhash")?.to_string();
         let parent=BlockHeader::from_bytes(&unhex(v["ancestorheaders"][0].as_str().context("ancestorheaders missing")?)?)?;
-        let mut tx=vec![hash(strfield(&v["coinbasetxn"],"txid")?)?];
-        for x in v["transactions"].as_array().context("transactions missing")?{tx.push(hash(strfield(x,"txid")?)?);}
+        let mut tx=vec![coinbase_id(&v["coinbasetxn"])?];
+        for x in v["transactions"].as_array().context("transactions missing")?{tx.push(hash(strfield(x,"txid")?,"transactions[].txid")?);}
         for x in &mut tx{x.reverse();}
         while tx.len()>1{
             if tx.len()%2!=0{tx.push(*tx.last().unwrap());}
@@ -228,7 +250,7 @@ mod local23 {
         }
         let mut merkle=tx[0];merkle.reverse();
         let h=IncompleteBlockHeader{version:v["version"].as_u64().context("version")?.try_into()?,
-            prev_block:hash(&prev)?,merkle_root:merkle,timestamp:v["curtime"].as_u64().context("curtime")?.try_into()?,
+            prev_block:hash(&prev,"previousblockhash")?,merkle_root:merkle,timestamp:v["curtime"].as_u64().context("curtime")?.try_into()?,
             nbits:u32::from_str_radix(strfield(&v,"bits")?,16)?};
         ensure!(h.prev_block==parent.block_hash(),"ancestor does not match live node tip");
         Ok((h,parent,prev,v["height"].as_u64().context("height")?))
@@ -335,6 +357,7 @@ mod local23 {
 fn main()->Result<()>{
     let args:Vec<String>=std::env::args().collect();
     match args.get(1).map(String::as_str){
+        Some("local-parser-test") if args.len()==2 => local23::parser_test(),
         Some("local-run") if args.len()==5 => local23::run(Path::new(&args[2]),Path::new(&args[3]),Path::new(&args[4])),
         Some("scan-generate") if args.len()==3 => production::generate_scan(Path::new(&args[2])),
         Some("scan-verify") if args.len()==4 => production::check(Path::new(&args[2]),Path::new(&args[3])),
