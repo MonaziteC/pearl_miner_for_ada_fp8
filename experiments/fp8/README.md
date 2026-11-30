@@ -12,3 +12,7 @@ Build targets: SM89 and SM120; static CUDA runtime. GitHub Actions compiles with
 Both devices are enumerated automatically. Tests use the unmodified noised fixture, K prefixes 32, 128 and 1024. CPU reference and GPU exact backend share a specification-derived integer implementation; the independent fixture is the external oracle for K=1024. The native warp MMA is diagnostic on Ada and must match the oracle on Blackwell. Per-cell raw bits and first mismatch are logged. TMAC/s measures only these small offline GEMMs, not pool hashrate. No wallet, network, or mining execution. This does not yet check current jackpot policy or generate proofs; no Tensor Core acceleration of the emulation yet.
 
 Next: add independent adversarial vectors and intermediate-prefix checks, then explore FP16 and integer Tensor Core alternatives without weakening the gates.
+
+## Alpha 0.2
+
+Adds two experimental FP16 Tensor Core probes: chained m16n8k16 and reset-per-32 with FP32 RTZ promotion. These are diagnostic candidates, not presumed exact. FP8-to-half conversion is lossless and outside kernel timing. Adds warp-parallel exact integer replay as a mandatory correctness backend. Reports three batches (median and range) after warmup, with adaptive repetitions. Existing fixture/ticket gates are unchanged.

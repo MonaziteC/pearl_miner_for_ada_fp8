@@ -53,6 +53,6 @@ jobs:
           Pop-Location
       - uses: actions/upload-artifact@v4
         with:
-          name: fp8-probe-windows-alpha011
+          name: fp8-probe-windows-alpha02
           path: dist/
           if-no-files-found: error

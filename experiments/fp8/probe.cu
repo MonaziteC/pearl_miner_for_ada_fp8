@@ -12,6 +12,7 @@
 #include <string>
 #include <chrono>
 #include <stdexcept>
+#include <algorithm>
 
 #define HD __host__ __device__
 struct Term { uint32_t sig; int exp; bool neg; };
@@ -85,6 +86,84 @@ __global__ void native_kernel(const uint8_t* a,const uint8_t* b,uint32_t* out,in
     out[i]=__float_as_uint(c0);out[i+1]=__float_as_uint(c1);
     out[i+8*n]=__float_as_uint(c2);out[i+8*n+1]=__float_as_uint(c3);
 }
+
+// E4M3 finite codes are exactly representable in binary16. Preconvert outside timing.
+static uint16_t half_bits(uint8_t x){
+    unsigned sign=(x&128u)<<8,e=(x>>3)&15,m=x&7;
+    if(e)return uint16_t(sign|((e+8)<<10)|(m<<7));
+    if(!m)return uint16_t(sign);
+    if(m==1)return uint16_t(sign|(6<<10));
+    if(m<4)return uint16_t(sign|(7<<10)|((m-2)<<9));
+    return uint16_t(sign|(8<<10)|((m-4)<<8));
+}
+__device__ inline uint32_t half2bits(const uint16_t* p){
+    return uint32_t(p[0])|(uint32_t(p[1])<<16);
+}
+__device__ inline void mma_half(float* c,const uint16_t* a0,const uint16_t* a1,const uint16_t* b0,int p){
+    uint32_t x0=half2bits(a0+p),x1=half2bits(a1+p),x2=half2bits(a0+p+8),x3=half2bits(a1+p+8);
+    uint32_t y0=half2bits(b0+p),y1=half2bits(b0+p+8);
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
+      : "+f"(c[0]),"+f"(c[1]),"+f"(c[2]),"+f"(c[3]):"r"(x0),"r"(x1),"r"(x2),"r"(x3),"r"(y0),"r"(y1));
+}
+template<bool RESET> __global__ void half_kernel(const uint16_t* a,const uint16_t* b,uint32_t* out,int m,int n,int k,int stride){
+    int lane=threadIdx.x&31,g=lane>>2,t=lane&3;
+    int tile=blockIdx.x*4+threadIdx.x/32;
+    if(tile>=(m/16)*(n/8))return;
+    int r=(tile/(n/8))*16,col=(tile%(n/8))*8;
+    const uint16_t* a0=a+size_t(r+g)*stride;
+    const uint16_t* a1=a+size_t(r+g+8)*stride;
+    const uint16_t* b0=b+size_t(col+g)*stride;
+    float c[4]={};
+    for(int s=0;s<k;s+=32){
+        if(RESET){
+            float z[4]={};
+            mma_half(z,a0,a1,b0,s+2*t);
+            mma_half(z,a0,a1,b0,s+16+2*t);
+#pragma unroll
+            for(int q=0;q<4;++q)c[q]=__fadd_rz(c[q],z[q]);
+        }else{
+            mma_half(c,a0,a1,b0,s+2*t);
+            mma_half(c,a0,a1,b0,s+16+2*t);
+        }
+    }
+    int i=(r+g)*n+col+2*t;
+    out[i]=__float_as_uint(c[0]);out[i+1]=__float_as_uint(c[1]);
+    out[i+8*n]=__float_as_uint(c[2]);out[i+8*n+1]=__float_as_uint(c[3]);
+}
+// Exact alternative: one warp per output, one lane per product. Integer reduction
+// is wide enough to preserve the signed sum before normalization.
+__global__ void warp_exact_kernel(const uint8_t* a,const uint8_t* b,uint32_t* out,int m,int n,int k,int stride){
+    int lane=threadIdx.x&31,id=blockIdx.x*4+threadIdx.x/32;
+    if(id>=m*n)return;
+    const uint8_t* ar=a+size_t(id/n)*stride;
+    const uint8_t* br=b+size_t(id%n)*stride;
+    uint32_t prev=0;
+    for(int s=0;s<k;s+=32){
+        Term t=product(ar[s+lane],br[s+lane]),c=carry(prev);
+        int anchor=__reduce_max_sync(0xffffffffu,t.sig?t.exp:-139);
+        if(c.sig&&c.exp>anchor)anchor=c.exp;
+        long long sum=aligned(t,anchor)+(lane==0?aligned(c,anchor):0);
+        for(int off=16;off;off>>=1)sum+=__shfl_down_sync(0xffffffffu,sum,off);
+        if(lane==0){
+            if(!sum)prev=0;
+            else{
+                uint32_t sign=sum<0?0x80000000u:0;
+                uint32_t sig=uint32_t(sum<0?-sum:sum);
+                if(!sig)prev=sign;
+                else{
+                    int w=bits(sig),e=anchor+w-26;
+                    sig=w>26?sig>>(w-26):sig<<(26-w);
+                    if(e< -126){int d=-126-e;sig=d>=32?0:sig>>d;e=-126;}
+                    sig>>=2;
+                    prev=sig?sign|((unsigned(e+127-((sig&0x800000u)?0:1))&255u)<<23)|(sig&0x7fffffu):sign;
+                }
+            }
+        }
+        prev=__shfl_sync(0xffffffffu,prev,0);
+    }
+    if(!lane)out[id]=(prev&0x7fffffffu)?prev:0u;
+}
+
 // ---- BLAKE3 single-block keyed compression ----
 inline uint32_t rotr(uint32_t x, int n) { return ((x >> n) | (x << (32 - n))); }
 inline void G(uint32_t *s, int a, int b, int c, int d, uint32_t mx, uint32_t my) {
@@ -160,7 +239,7 @@ int main(int argc,char** argv){
     constexpr int M=160,N=256,K=1024;
     auto a=read(dir+"/a.bin",M*K),b=read(dir+"/b.bin",N*K),key=read(dir+"/jkey.bin",32),want=read(dir+"/tickets.bin",80*32);
     for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8 input");
-    std::printf("[VERSION] alpha=0.1.1 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
+    std::printf("[VERSION] alpha=0.2 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
     const int ks[]={32,128,1024}; std::vector<uint32_t> ref[3];
     for(int z=0;z<3;++z){
         int k=ks[z];ref[z].resize(M*N);auto t=std::chrono::steady_clock::now();
@@ -179,17 +258,40 @@ int main(int argc,char** argv){
         std::printf("[DEVICE] ordinal=%d name=%s sm=%d%d multiprocessors=%d\n",dev,p.name,p.major,p.minor,p.multiProcessorCount);
         Buffer<uint8_t> da(a.size()),db(b.size());Buffer<uint32_t> dc(M*N);
         ck(cudaMemcpy(da.p,a.data(),a.size(),cudaMemcpyHostToDevice));ck(cudaMemcpy(db.p,b.data(),b.size(),cudaMemcpyHostToDevice));
+        std::vector<uint16_t> ha(a.size()),hb(b.size());
+        for(size_t i=0;i<a.size();++i)ha[i]=half_bits(a[i]);
+        for(size_t i=0;i<b.size();++i)hb[i]=half_bits(b[i]);
+        Buffer<uint16_t> dha(ha.size()),dhb(hb.size());
+        ck(cudaMemcpy(dha.p,ha.data(),ha.size()*2,cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(dhb.p,hb.data(),hb.size()*2,cudaMemcpyHostToDevice));
         Timer timer;std::vector<uint32_t> got(M*N);
-        for(int z=0;z<3;++z)for(int mode=0;mode<2;++mode){
-            int k=ks[z];const char* name=mode?"NATIVE_FP8":"CUDA_B200_EXACT";
-            auto launch=[&](){if(mode)native_kernel<<<(M/16)*(N/8),32>>>(da.p,db.p,dc.p,M,N,k,K);else exact_kernel<<<(M*N+127)/128,128>>>(da.p,db.p,dc.p,M,N,k,K);ck(cudaGetLastError());};
-            launch();ck(cudaDeviceSynchronize());ck(cudaEventRecord(timer.a));
-            for(int rep=0;rep<20;++rep)launch();ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));
-            float ms=0;ck(cudaEventElapsedTime(&ms,timer.a,timer.b));ms/=20;
+        for(int z=0;z<3;++z)for(int mode=0;mode<5;++mode){
+            int k=ks[z];const char* names[]={"CUDA_B200_EXACT","NATIVE_FP8","FP16_CHAIN","FP16_GROUP_RTZ","CUDA_B200_WARP_EXACT"};
+            const char* name=names[mode];
+            auto launch=[&](){
+                switch(mode){
+                    case 0:exact_kernel<<<(M*N+127)/128,128>>>(da.p,db.p,dc.p,M,N,k,K);break;
+                    case 1:native_kernel<<<(M/16)*(N/8),32>>>(da.p,db.p,dc.p,M,N,k,K);break;
+                    case 2:half_kernel<false><<<((M/16)*(N/8)+3)/4,128>>>(dha.p,dhb.p,dc.p,M,N,k,K);break;
+                    case 3:half_kernel<true><<<((M/16)*(N/8)+3)/4,128>>>(dha.p,dhb.p,dc.p,M,N,k,K);break;
+                    case 4:warp_exact_kernel<<<(M*N+3)/4,128>>>(da.p,db.p,dc.p,M,N,k,K);break;
+                }
+                ck(cudaGetLastError());
+            };
+            auto timed=[&](int reps){
+                ck(cudaEventRecord(timer.a));for(int rep=0;rep<reps;++rep)launch();
+                ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));
+                float total=0;ck(cudaEventElapsedTime(&total,timer.a,timer.b));return total/reps;
+            };
+            for(int w=0;w<8;++w)launch();ck(cudaDeviceSynchronize());
+            float cal=timed(20);int reps=int(30.0f/(cal>0.0001f?cal:0.0001f));reps=std::max(20,std::min(2000,reps));
+            float ts[3]={timed(reps),timed(reps),timed(reps)};std::sort(ts,ts+3);
+            float ms=ts[1];
+            std::printf("[TIMING] device=%d backend=%s K=%d reps=%d min_ms=%.6f median_ms=%.6f max_ms=%.6f\n",dev,name,k,reps,ts[0],ts[1],ts[2]);
             ck(cudaMemcpy(got.data(),dc.p,got.size()*sizeof(uint32_t),cudaMemcpyDeviceToHost));
             size_t bad=compare(got,ref[z],name,dev,k,N);
             size_t badtickets=z==2?tickets(got,key,want,M,N):0;
-            bool must_match=!mode||p.major==12;
+            bool must_match=mode==0||mode==4||(mode==1&&p.major==12);
             if(must_match&&(bad||badtickets))fail=true;
             std::printf("[SUMMARY] device=%d backend=%s K=%d match=%zu/%d mismatch=%zu ms=%.6f TMAC_s=%.6f tickets_bad=%zu tickets_checked=%d status=%s\n",
                 dev,name,k,got.size()-bad,M*N,bad,ms,double(M)*N*k/(double(ms)*1e9),badtickets,z==2?80:0,(bad||badtickets)?(must_match?"FAIL":"EXPECTED_OR_DIAGNOSTIC_MISMATCH"):"PASS");
