@@ -28,7 +28,7 @@ jobs:
         run: |
           python3 experiments/v4bridge/prepare_official.py official
           cd official/zk-pow
-          cargo run --locked --release --example ada_v4_bridge -- generate ../../v4_jobs 256
+          cargo run --locked --release --example ada_v4_bridge -- generate ../../v4_jobs 1024
           cp target/release/examples/ada_v4_bridge ../../v4-official-linux
       - uses: actions/upload-artifact@v4
         with:
@@ -84,7 +84,7 @@ jobs:
           Remove-Item dist/logs -Recurse -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V4-Test-Windows-OneClick
+          name: Pearl-V4-Test-017-Windows-OneClick
           path: dist/
           if-no-files-found: error
   verifier-windows:

@@ -59,6 +59,76 @@ __global__ void v4_jackpot(const uint32_t* mat,const uint8_t* keys,const uint8_t
     uint8_t* r=result+size_t(id)*33;r[0]=v4_wins(digest,bounds+32*id);
     for(int i=0;i<32;++i)r[i+1]=digest[i];for(int i=0;i<64;++i)msgs[size_t(id)*64+i]=msg[i];
 }
+
+// V4.17: exact independent-job geometry; C=2 reuses A fragments across
+// both halves of the 16x16 tile. No cross-job products.
+template<int W,int C,int L,int B,bool BOUNDS> __global__ void v4_exact17(
+ const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
+ const Meta15* am,const Meta15* bm,uint32_t* out,int jobs){
+    constexpr int TILES=2/C;
+    int lane=threadIdx.x&31,g=lane>>2,t=lane&3;
+    int tile=blockIdx.x*W+threadIdx.x/32,job=tile/TILES,rows=jobs*16,ng=V4K/32;
+    if(job>=jobs)return;
+    int r=job*16,c=job*16+(tile%TILES)*8*C;
+    uint32_t prev[C][4]={};
+    for(int s=0;s<ng;++s){
+        int64_t raw[C][4]={};
+#pragma unroll
+        for(int p=0;p<5;++p){
+            auto af=adj_a8(ad+index15<5,L,16>(p,r+g,s,rows,ng)+4*t,32);
+#pragma unroll
+            for(int j=0;j<C;++j){
+                auto bf=adj_b8(bd+index15<5,L,8>(p,c+8*j+g,s,rows,ng)+4*t);
+                int d[4]={};adj_mma8(af,bf,d);
+#pragma unroll
+                for(int q=0;q<4;++q)raw[j][q]+=int64_t(d[q])*toom_weight14<B>(p);
+            }
+        }
+#pragma unroll
+        for(int j=0;j<C;++j)for(int q=0;q<4;++q){
+            int row=r+g+(q>=2?8:0),col=c+8*j+2*t+(q&1);
+            const uint8_t* ar=a+size_t(row)*V4K+32*s;
+            const uint8_t* br=b+size_t(col)*V4K+32*s;
+            const Meta15& aa=am[size_t(s)*rows+row];const Meta15& bb=bm[size_t(s)*rows+col];
+            if constexpr(BOUNDS)prev[j][q]=bounded15(ar,br,aa,bb,prev[j][q],raw[j][q]);
+            else prev[j][q]=replay13(ar,br,aa.p,bb.p,prev[j][q],raw[j][q]);
+        }
+    }
+#pragma unroll
+    for(int j=0;j<C;++j)for(int q=0;q<4;++q){
+        int row=g+(q>=2?8:0),col=(tile%TILES)*8*C+8*j+2*t+(q&1);
+        uint32_t v=prev[j][q];out[size_t(job)*256+row*16+col]=(v&0x7fffffffu)?v:0u;
+    }
+}
+// Parallel fold: 16 lanes per candidate, independent rows folded in order.
+// Only the first lane performs the unchanged BLAKE3 compression.
+__global__ void v4_hash17(const uint32_t* mat,const uint8_t* keys,const uint8_t* bounds,
+ uint8_t* result,uint8_t* msgs,int jobs){
+    int i=blockIdx.x*blockDim.x+threadIdx.x,job=i/16,lane=threadIdx.x&31,row=lane&15;
+    if(job>=jobs)return;
+    uint32_t v=0;
+#pragma unroll
+    for(int j=0;j<16;++j){uint32_t x=v*0x9e3779b1u+mat[size_t(job)*256+row*16+j];v=(x<<13)|(x>>19);}
+    unsigned mask=__activemask();
+    uint32_t words[16];
+#pragma unroll
+    for(int j=0;j<16;++j)words[j]=__shfl_sync(mask,v,j,16);
+    if(row==0){
+        uint32_t k[8],d[8];const uint8_t* key=keys+size_t(job)*32;
+#pragma unroll
+        for(int j=0;j<8;++j)k[j]=uint32_t(key[4*j])|(uint32_t(key[4*j+1])<<8)|(uint32_t(key[4*j+2])<<16)|(uint32_t(key[4*j+3])<<24);
+        blake3_keyed64(k,words,d);
+        uint8_t* r=result+size_t(job)*33;uint8_t digest[32];
+#pragma unroll
+        for(int j=0;j<8;++j)for(int x=0;x<4;++x)digest[j*4+x]=uint8_t(d[j]>>(8*x));
+        r[0]=v4_wins(digest,bounds+size_t(job)*32);
+#pragma unroll
+        for(int j=0;j<32;++j)r[j+1]=digest[j];
+#pragma unroll
+        for(int j=0;j<16;++j)for(int x=0;x<4;++x)msgs[size_t(job)*64+j*4+x]=uint8_t(words[j]>>(8*x));
+    }
+}
+
 static int v4_bench(const std::string& dir,bool cpu_only,const std::string& results_dir=""){
     std::ifstream f(dir+"/jobs.bin",std::ios::binary);uint8_t prefix[12];
     f.read(reinterpret_cast<char*>(prefix),12);
@@ -92,7 +162,7 @@ static int v4_bench(const std::string& dir,bool cpu_only,const std::string& resu
     if(cpu_bad||cpu_hash_bad||!accepted)return 4;
     if(cpu_only)return 0;
     int count=0,tested=0;ck(cudaGetDeviceCount(&count));bool fail=false;
-    auto lut=toom_table14<64>();
+    auto lut=toom_table14<64>(),lut80=toom_table14<80>();
     for(int dev=0;dev<count;++dev){
         cudaDeviceProp prop{};ck(cudaGetDeviceProperties(&prop,dev));
         bool native=prop.major==12&&prop.minor==0;
@@ -105,43 +175,106 @@ static int v4_bench(const std::string& dir,bool cpu_only,const std::string& resu
         ck(cudaMemcpy(da.p,a.data(),a.size(),cudaMemcpyHostToDevice));ck(cudaMemcpy(db.p,b.data(),b.size(),cudaMemcpyHostToDevice));
         ck(cudaMemcpy(dk.p,keys.data(),keys.size(),cudaMemcpyHostToDevice));ck(cudaMemcpy(dt.p,bounds.data(),bounds.size(),cudaMemcpyHostToDevice));
         ck(cudaMemcpy(la.p,lut.data(),lut.size(),cudaMemcpyHostToDevice));
-        auto launch=[&](){
-            if(native)v4_batch_gemm<4,true><<<(jobs*2+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);
-            else{
-                encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,la.p,ad.p,am.p,jobs*16,V4K);
-                encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,la.p,bd.p,bm.p,jobs*16,V4K);
-                v4_batch_gemm<4,false><<<(jobs*2+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);
+        Buffer<uint8_t> l80(lut80.size());
+        ck(cudaMemcpy(l80.p,lut80.data(),lut80.size(),cudaMemcpyHostToDevice));
+        std::vector<uint32_t> got(ref.size());std::vector<uint8_t> gr(size_t(jobs)*33),gm(size_t(jobs)*64),best_result;
+        Timer timer;
+        auto measure=[&](auto&& fn){
+            auto timed=[&](int reps){
+                ck(cudaEventRecord(timer.a));for(int i=0;i<reps;++i)fn();ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));
+                float ms=0;ck(cudaEventElapsedTime(&ms,timer.a,timer.b));return ms/reps;
+            };
+            for(int i=0;i<3;++i)fn();ck(cudaDeviceSynchronize());
+            float cal=timed(4);int reps=std::max(4,std::min(1000,int(100.0f/std::max(cal,0.0001f))));
+            float ts[3]={timed(reps),timed(reps),timed(reps)};std::sort(ts,ts+3);return ts[1];
+        };
+        const char* best_name="";float best=1e30f;float best_encode=0,best_gemm=0,best_hash=0;
+        auto test=[&](const char* name,auto&& prep,auto&& gemm,auto&& hash){
+            auto launch=[&](){prep();gemm();hash();ck(cudaGetLastError());};
+            launch();ck(cudaDeviceSynchronize());
+            ck(cudaMemcpy(got.data(),out.p,got.size()*4,cudaMemcpyDeviceToHost));
+            ck(cudaMemcpy(gr.data(),result.p,gr.size(),cudaMemcpyDeviceToHost));ck(cudaMemcpy(gm.data(),msgs.p,gm.size(),cudaMemcpyDeviceToHost));
+            size_t bad=compare(got,ref,name,dev,V4K,16),hashbad=0,hitbad=0,hits=0,expected_accepted=0;
+            for(int i=0;i<jobs;++i){
+                const uint8_t* z=rec.data()+size_t(i)*V4REC;
+                hashbad+=std::memcmp(gr.data()+size_t(i)*33+1,z+V4DIGEST,32)!=0||std::memcmp(gm.data()+size_t(i)*64,z+33824,64)!=0;
+                bool h=gr[size_t(i)*33]!=0;hits+=h;hitbad+=h!=v4_wins(z+V4DIGEST,z+V4BOUND);
+                expected_accepted+=h&&z[V4POLICY];
             }
-            v4_jackpot<<<(jobs+127)/128,128>>>(out.p,dk.p,dt.p,result.p,msgs.p,jobs);
-            ck(cudaGetLastError());
+            bool ok=!bad&&!hashbad&&!hitbad&&expected_accepted==size_t(accepted);
+            std::printf("[V4_GPU_GATE] device=%d name=%s backend=%s cells_bad=%zu jackpot_bad=%zu hit_bad=%zu gpu_hits=%zu expected_official_accepted=%zu %s\n",dev,prop.name,name,bad,hashbad,hitbad,hits,expected_accepted,ok?"PASS":"FAIL");
+            if(!ok){fail=true;return;}
+            float ms=measure(launch);
+            // Stage times are measured independently, not an additive decomposition.
+            float ep=native?0:measure(prep);
+            prep();ck(cudaDeviceSynchronize());float gp=measure(gemm);
+            gemm();ck(cudaDeviceSynchronize());float hp=measure(hash);
+            double rate=double(jobs)*1000.0/ms;
+            std::printf("[V4_STAGE17] device=%d backend=%s encode_ms=%.6f gemm_preencoded_ms=%.6f jackpot_ms=%.6f full_ms=%.6f candidate_tiles_s=%.3f TMAC_s=%.6f\n",dev,name,ep,gp,hp,ms,rate,rate*256*V4K/1e12);
+            if(ms<best){best=ms;best_name=name;best_result=gr;best_encode=ep;best_gemm=gp;best_hash=hp;}
         };
-        launch();ck(cudaDeviceSynchronize());
-        std::vector<uint32_t> got(ref.size());std::vector<uint8_t> gr(size_t(jobs)*33),gm(size_t(jobs)*64);
-        ck(cudaMemcpy(got.data(),out.p,got.size()*4,cudaMemcpyDeviceToHost));
-        ck(cudaMemcpy(gr.data(),result.p,gr.size(),cudaMemcpyDeviceToHost));ck(cudaMemcpy(gm.data(),msgs.p,gm.size(),cudaMemcpyDeviceToHost));
-        size_t bad=compare(got,ref,"OFFICIAL_V4",dev,V4K,16),hashbad=0,hitbad=0,hits=0,expected_accepted=0;
-        for(int i=0;i<jobs;++i){
-            const uint8_t* z=rec.data()+size_t(i)*V4REC;
-            hashbad+=std::memcmp(gr.data()+size_t(i)*33+1,z+V4DIGEST,32)!=0||std::memcmp(gm.data()+size_t(i)*64,z+33824,64)!=0;
-            bool h=gr[size_t(i)*33]!=0;hits+=h;hitbad+=h!=v4_wins(z+V4DIGEST,z+V4BOUND);
-            expected_accepted+=h&&z[V4POLICY];
+        auto serial_hash=[&](){v4_jackpot<<<(jobs+127)/128,128>>>(out.p,dk.p,dt.p,result.p,msgs.p,jobs);ck(cudaGetLastError());};
+        auto parallel_hash=[&](){v4_hash17<<<(jobs*16+127)/128,128>>>(out.p,dk.p,dt.p,result.p,msgs.p,jobs);ck(cudaGetLastError());};
+        if(native){
+            test("NATIVE_FP8",[](){},[&](){v4_batch_gemm<4,true><<<(jobs*2+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},serial_hash);
+        }else{
+            test("TOOM64_SLAB",[&](){
+                encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,la.p,ad.p,am.p,jobs*16,V4K);
+                encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,la.p,bd.p,bm.p,jobs*16,V4K);ck(cudaGetLastError());
+            },[&](){v4_batch_gemm<4,false><<<(jobs*2+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},serial_hash);
+            test("TOOM64_SLAB_2W",[&](){
+                encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,la.p,ad.p,am.p,jobs*16,V4K);
+                encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,la.p,bd.p,bm.p,jobs*16,V4K);ck(cudaGetLastError());
+            },[&](){v4_exact17<2,1,1,64,false><<<(jobs*2+1)/2,64>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},serial_hash);
+            test("TOOM64_SLAB_8W",[&](){
+                encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,la.p,ad.p,am.p,jobs*16,V4K);
+                encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,la.p,bd.p,bm.p,jobs*16,V4K);ck(cudaGetLastError());
+            },[&](){v4_exact17<8,1,1,64,false><<<(jobs*2+7)/8,256>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},serial_hash);
+            test("TOOM64_TILE",[&](){
+                encode15<5,2,16><<<(int(a.size())+127)/128,128>>>(da.p,la.p,ad.p,am.p,jobs*16,V4K);
+                encode15<5,2,8><<<(int(b.size())+127)/128,128>>>(db.p,la.p,bd.p,bm.p,jobs*16,V4K);ck(cudaGetLastError());
+            },[&](){v4_exact17<4,1,2,64,false><<<(jobs*2+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},serial_hash);
+            test("TOOM64_SLAB_16x16",[&](){
+                encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,la.p,ad.p,am.p,jobs*16,V4K);
+                encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,la.p,bd.p,bm.p,jobs*16,V4K);ck(cudaGetLastError());
+            },[&](){v4_exact17<4,2,1,64,false><<<(jobs*1+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},serial_hash);
+            test("TOOM64_TILE_16x16",[&](){
+                encode15<5,2,16><<<(int(a.size())+127)/128,128>>>(da.p,la.p,ad.p,am.p,jobs*16,V4K);
+                encode15<5,2,8><<<(int(b.size())+127)/128,128>>>(db.p,la.p,bd.p,bm.p,jobs*16,V4K);ck(cudaGetLastError());
+            },[&](){v4_exact17<4,2,2,64,false><<<(jobs*1+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},serial_hash);
+            test("TOOM64_TILE_16x16_8W",[&](){
+                encode15<5,2,16><<<(int(a.size())+127)/128,128>>>(da.p,la.p,ad.p,am.p,jobs*16,V4K);
+                encode15<5,2,8><<<(int(b.size())+127)/128,128>>>(db.p,la.p,bd.p,bm.p,jobs*16,V4K);ck(cudaGetLastError());
+            },[&](){v4_exact17<8,2,2,64,false><<<(jobs*1+7)/8,256>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},serial_hash);
+            test("TOOM64_TILE_16x16_BOUNDS",[&](){
+                encode15<5,2,16><<<(int(a.size())+127)/128,128>>>(da.p,la.p,ad.p,am.p,jobs*16,V4K);
+                encode15<5,2,8><<<(int(b.size())+127)/128,128>>>(db.p,la.p,bd.p,bm.p,jobs*16,V4K);ck(cudaGetLastError());
+            },[&](){v4_exact17<4,2,2,64,true><<<(jobs*1+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},serial_hash);
+            test("TOOM80_TILE_16x16",[&](){
+                encode15<5,2,16><<<(int(a.size())+127)/128,128>>>(da.p,l80.p,ad.p,am.p,jobs*16,V4K);
+                encode15<5,2,8><<<(int(b.size())+127)/128,128>>>(db.p,l80.p,bd.p,bm.p,jobs*16,V4K);ck(cudaGetLastError());
+            },[&](){v4_exact17<4,2,2,80,false><<<(jobs*1+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},serial_hash);
+            test("TOOM64_SLAB_16x16_HASH",[&](){
+                encode15<5,1,16><<<(int(a.size())+127)/128,128>>>(da.p,la.p,ad.p,am.p,jobs*16,V4K);
+                encode15<5,1,8><<<(int(b.size())+127)/128,128>>>(db.p,la.p,bd.p,bm.p,jobs*16,V4K);ck(cudaGetLastError());
+            },[&](){v4_exact17<4,2,1,64,false><<<(jobs*1+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash);
+            test("TOOM64_TILE_16x16_HASH",[&](){
+                encode15<5,2,16><<<(int(a.size())+127)/128,128>>>(da.p,la.p,ad.p,am.p,jobs*16,V4K);
+                encode15<5,2,8><<<(int(b.size())+127)/128,128>>>(db.p,la.p,bd.p,bm.p,jobs*16,V4K);ck(cudaGetLastError());
+            },[&](){v4_exact17<4,2,2,64,false><<<(jobs*1+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash);
+            test("TOOM64_TILE_HASH",[&](){
+                encode15<5,2,16><<<(int(a.size())+127)/128,128>>>(da.p,la.p,ad.p,am.p,jobs*16,V4K);
+                encode15<5,2,8><<<(int(b.size())+127)/128,128>>>(db.p,la.p,bd.p,bm.p,jobs*16,V4K);ck(cudaGetLastError());
+            },[&](){v4_exact17<4,1,2,64,false><<<(jobs*2+3)/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,out.p,jobs);ck(cudaGetLastError());},parallel_hash);
         }
-        bool ok=!bad&&!hashbad&&!hitbad&&expected_accepted==size_t(accepted);
-        std::printf("[V4_GPU_GATE] device=%d name=%s backend=%s cells_bad=%zu jackpot_bad=%zu hit_bad=%zu gpu_hits=%zu expected_official_accepted=%zu %s\n",dev,prop.name,native?"NATIVE_FP8":"TOOM64_SLAB",bad,hashbad,hitbad,hits,expected_accepted,ok?"PASS":"FAIL");
-        if(!ok){fail=true;continue;}
+        if(best_result.empty()){fail=true;continue;}
         std::string path=(results_dir.empty()?dir:results_dir)+"/gpu-"+std::to_string(dev)+".bin";
-        std::ofstream g(path,std::ios::binary);g.write(reinterpret_cast<const char*>(gr.data()),gr.size());g.close();
-        if(!g)throw std::runtime_error("cannot write "+path);
-        for(int i=0;i<4;++i)launch();ck(cudaDeviceSynchronize());
-        Timer timer;auto timed=[&](int reps){
-            ck(cudaEventRecord(timer.a));for(int i=0;i<reps;++i)launch();ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));
-            float ms=0;ck(cudaEventElapsedTime(&ms,timer.a,timer.b));return ms/reps;
-        };
-        float cal=timed(4);int reps=std::max(4,std::min(1000,int(150.0f/std::max(cal,0.0001f))));
-        float ts[3]={timed(reps),timed(reps),timed(reps)};std::sort(ts,ts+3);
-        double rate=double(jobs)*1000.0/ts[1];
+        std::ofstream output(path,std::ios::binary);output.write(reinterpret_cast<const char*>(best_result.data()),best_result.size());output.close();
+        if(!output)throw std::runtime_error("cannot write "+path);
+        double rate=double(jobs)*1000.0/best;
         std::printf("[V4_GPU_BENCH] device=%d name=%s backend=%s jobs=%d median_ms=%.6f candidate_tiles_s=%.3f TMAC_s=%.6f scope=preloaded_independent_jobs_encode_gemm_jackpot_only result=%s\n",
-            dev,prop.name,native?"NATIVE_FP8":"TOOM64_SLAB",jobs,ts[1],rate,rate*256*V4K/1e12,path.c_str());
+          dev,prop.name,best_name,jobs,best,rate,rate*256*V4K/1e12,path.c_str());
+        std::printf("[V4_BEST_STAGE17] device=%d backend=%s encode_ms=%.6f gemm_preencoded_ms=%.6f jackpot_ms=%.6f\n",dev,best_name,best_encode,best_gemm,best_hash);
     }
     if(!tested)throw std::runtime_error("no SM89/SM120 GPU");
     return fail?3:0;
