@@ -503,7 +503,9 @@ struct FastResult { double best_exact=0,best_native=0; bool ok=true; };
 static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,
     const std::vector<uint32_t>& ref,const std::vector<uint8_t>* key,const std::vector<uint8_t>* want,
     int m,int n,int k,const char* shape,bool bench,bool* eligible){
-    auto lut=make_prod_lut();auto d9a=digits(a),d9b=digits(b),d6a=digits6(a),d6b=digits6(b),h_a=half512(a),h_b=half512(b);
+    auto lut=make_prod_lut();
+    auto d9a=digits(a),d9b=digits(b),d6a=digits6(a),d6b=digits6(b);
+    auto h_a=half512(a),h_b=half512(b);
     Buffer<uint8_t> da(a.size()),db(b.size()),a9(d9a.size()),b9(d9b.size()),a6(d6a.size()),b6(d6b.size());
     Buffer<uint16_t> dlut(lut.size()),ha(h_a.size()),hb(h_b.size());
     Buffer<uint32_t> out(size_t(m)*n);
@@ -578,7 +580,7 @@ int main(int argc,char** argv){
     constexpr int M=160,N=256,K=1024;
     auto a=read(dir+"/a.bin",M*K),b=read(dir+"/b.bin",N*K),key=read(dir+"/jkey.bin",32),want=read(dir+"/tickets.bin",80*32);
     for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8 input");
-    std::printf("[VERSION] alpha=0.6 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
+    std::printf("[VERSION] alpha=0.6.1 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
     const int ks[]={32,128,1024}; std::vector<uint32_t> ref[3];
     for(int z=0;z<3;++z){
         int k=ks[z];ref[z].resize(M*N);auto t=std::chrono::steady_clock::now();
