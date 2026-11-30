@@ -1,0 +1,103 @@
+name: Official Pearl V4 protocol benchmark
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'experiments/v4bridge/**'
+      - '.github/workflows/official-v4-benchmark.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: pearl-research-labs/pearl
+          ref: '78adf84e71ac24abc01f0174882a6efd329daf4c'
+          path: official
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: official/zk-pow -> target
+      - name: Generate independent official candidates and verify them
+        run: |
+          python3 experiments/v4bridge/prepare_official.py official
+          cd official/zk-pow
+          cargo run --locked --release --example ada_v4_bridge -- generate ../../v4_jobs 256
+          cp target/release/examples/ada_v4_bridge ../../v4-official-linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: official-v4-jobs-and-linux-verifier
+          path: |
+            v4_jobs/
+            v4-official-linux
+          if-no-files-found: error
+  gpu-windows:
+    needs: oracle
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: official-v4-jobs-and-linux-verifier
+          path: dist
+      - uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Compile protocol GPU replay and run CPU gate
+        shell: pwsh
+        run: |
+          nvcc -O3 -std=c++17 -cudart static -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 experiments/fp8/probe.cu -o dist/fp8-probe.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./dist/fp8-probe.exe --v4-cpu dist/v4_jobs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item experiments/v4bridge/README.md dist/V4-README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: official-v4-gpu-windows
+          path: dist/
+          if-no-files-found: error
+  verifier-windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: pearl-research-labs/pearl
+          ref: '78adf84e71ac24abc01f0174882a6efd329daf4c'
+          path: official
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: official/zk-pow -> target
+      - name: Build independent official verifier CLI
+        shell: pwsh
+        run: |
+          python experiments/v4bridge/prepare_official.py official
+          Push-Location official/zk-pow
+          cargo build --locked --release --example ada_v4_bridge
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          Copy-Item official/zk-pow/target/release/examples/ada_v4_bridge.exe v4-official.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: official-v4-verifier-windows
+          path: v4-official.exe
+          if-no-files-found: error

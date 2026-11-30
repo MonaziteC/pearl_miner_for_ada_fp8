@@ -440,14 +440,14 @@ template<int S> __global__ void subgroup_u32_kernel(const uint8_t* a,const uint8
 #include "target80_exact.cuh"
 
 // ---- BLAKE3 single-block keyed compression ----
-inline uint32_t rotr(uint32_t x, int n) { return ((x >> n) | (x << (32 - n))); }
-inline void G(uint32_t *s, int a, int b, int c, int d, uint32_t mx, uint32_t my) {
+HD inline uint32_t rotr(uint32_t x, int n) { return ((x >> n) | (x << (32 - n))); }
+HD inline void G(uint32_t *s, int a, int b, int c, int d, uint32_t mx, uint32_t my) {
   s[a] = s[a] + s[b] + mx; s[d] = rotr(s[d] ^ s[a], 16);
   s[c] = s[c] + s[d];      s[b] = rotr(s[b] ^ s[c], 12);
   s[a] = s[a] + s[b] + my; s[d] = rotr(s[d] ^ s[a], 8);
   s[c] = s[c] + s[d];      s[b] = rotr(s[b] ^ s[c], 7);
 }
-inline void blake3_keyed64(const uint32_t *key, uint32_t *m, uint32_t *out) {
+HD inline void blake3_keyed64(const uint32_t *key, uint32_t *m, uint32_t *out) {
   const uint32_t IV[8] = {0x6A09E667u, 0xBB67AE85u, 0x3C6EF372u, 0xA54FF53Au, 0x510E527Fu, 0x9B05688Cu, 0x1F83D9ABu, 0x5BE0CD19u};
   uint32_t s[16];
   for (int i = 0; i < 8; ++i) s[i] = key[i];
@@ -1098,8 +1098,12 @@ static bool native_cross16(int dev,const std::vector<uint8_t>& a,const std::vect
     return !bad&&!tb;
 }
 
+#include "../v4bridge/gpu_replay.cuh"
+
 int main(int argc,char** argv){
  try{
+    if(argc==3&&std::string(argv[1])=="--v4-jobs")return v4_bench(argv[2],false);
+    if(argc==3&&std::string(argv[1])=="--v4-cpu")return v4_bench(argv[2],true);
     bool cpu_only=false,legacy=false;std::string dir="testdata/fp8";
     for(int i=1;i<argc;++i){std::string arg=argv[i];if(arg=="--cpu-only")cpu_only=true;else if(arg=="--legacy")legacy=true;else if(arg=="--fixture"&&i+1<argc)dir=argv[++i];else throw std::runtime_error("usage: fp8-probe [--cpu-only] [--legacy] [--fixture DIR]");}
     constexpr int M=160,N=256,K=1024;
