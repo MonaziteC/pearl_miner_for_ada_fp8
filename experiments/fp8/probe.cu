@@ -374,6 +374,58 @@ template<int S> __global__ void subgroup_exact_kernel(const uint8_t* a,const uin
     if(valid&&lane==0)out[id]=(prev&0x7fffffffu)?prev:0u;
 }
 
+
+// Unsigned positive and negative partials fit uint32 independently:
+// 32*(225<<19) + (0xffffff<<2) = 3841982460 < 2^32.
+// Thus no signed overflow or loss of information. Reduce both channels,
+// determine sign from the larger, then normalize exactly as B200.
+__device__ __forceinline__ uint32_t magnitude_aligned(Term t,int anchor){
+    int d=anchor-t.exp;
+    return (!t.sig||d>=32)?0u:((t.sig<<2)>>d);
+}
+template<int S> __global__ void subgroup_u32_kernel(const uint8_t* a,const uint8_t* b,uint32_t* out,int m,int n,int k,int stride){
+    int tid=blockIdx.x*blockDim.x+threadIdx.x,id=tid/S,lane=threadIdx.x&(S-1);
+    bool valid=id<m*n;
+    const uint8_t* ar=a+size_t(valid?id/n:0)*stride;
+    const uint8_t* br=b+size_t(valid?id%n:0)*stride;
+    uint32_t prev=0;
+    for(int s=0;s<k;s+=32){
+        Term c=carry(prev),v[32/S];
+        int anchor=c.sig?c.exp:-139;
+#pragma unroll
+        for(int i=0;i<32/S;++i){
+            v[i]=product(ar[s+i*S+lane],br[s+i*S+lane]);
+            if(v[i].sig&&v[i].exp>anchor)anchor=v[i].exp;
+        }
+#pragma unroll
+        for(int d=S/2;d;d>>=1){
+            int x=__shfl_xor_sync(0xffffffffu,anchor,d,S);
+            anchor=anchor>x?anchor:x;
+        }
+        uint32_t cm=lane==0?magnitude_aligned(c,anchor):0u;
+        uint32_t pos=c.neg?0u:cm,neg=c.neg?cm:0u;
+#pragma unroll
+        for(int i=0;i<32/S;++i){
+            uint32_t x=magnitude_aligned(v[i],anchor);
+            pos+=v[i].neg?0u:x;neg+=v[i].neg?x:0u;
+        }
+#pragma unroll
+        for(int d=S/2;d;d>>=1){
+            pos+=__shfl_xor_sync(0xffffffffu,pos,d,S);
+            neg+=__shfl_xor_sync(0xffffffffu,neg,d,S);
+        }
+        uint32_t mag=pos>=neg?pos-neg:neg-pos;
+        if(!mag){prev=0;continue;}
+        uint32_t sign=pos<neg?0x80000000u:0u;
+        int w=bits(mag),e=anchor+w-26;
+        mag=w>26?mag>>(w-26):mag<<(26-w);
+        if(e< -126){int d=-126-e;mag=d>=32?0:mag>>d;e=-126;}
+        mag>>=2;
+        prev=mag?sign|((unsigned(e+127-((mag&0x800000u)?0:1))&255u)<<23)|(mag&0x7fffffu):sign;
+    }
+    if(valid&&!lane)out[id]=(prev&0x7fffffffu)?prev:0u;
+}
+
 // ---- BLAKE3 single-block keyed compression ----
 inline uint32_t rotr(uint32_t x, int n) { return ((x >> n) | (x << (32 - n))); }
 inline void G(uint32_t *s, int a, int b, int c, int d, uint32_t mx, uint32_t my) {
@@ -449,7 +501,7 @@ int main(int argc,char** argv){
     constexpr int M=160,N=256,K=1024;
     auto a=read(dir+"/a.bin",M*K),b=read(dir+"/b.bin",N*K),key=read(dir+"/jkey.bin",32),want=read(dir+"/tickets.bin",80*32);
     for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8 input");
-    std::printf("[VERSION] alpha=0.4 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
+    std::printf("[VERSION] alpha=0.5 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
     const int ks[]={32,128,1024}; std::vector<uint32_t> ref[3];
     for(int z=0;z<3;++z){
         int k=ks[z];ref[z].resize(M*N);auto t=std::chrono::steady_clock::now();
@@ -535,9 +587,20 @@ int main(int argc,char** argv){
             std::printf("[GATE] device=%d %s_STRESS match=%zu/%d %s\n",dev,stress_names[t],sg.size()-bad,SM*SN,bad?"FAIL":"PASS");
             if(bad)fail=true;
         }
+        for(int t=0;t<3;++t){
+            const char* names[]={"SUBGROUP2_U32","SUBGROUP4_U32","SUBGROUP8_U32"};
+            if(t==0)subgroup_u32_kernel<2><<<(SM*SN*2+127)/128,128>>>(dsa.p,dsb.p,dsout.p,SM,SN,SK,SK);
+            if(t==1)subgroup_u32_kernel<4><<<(SM*SN*4+127)/128,128>>>(dsa.p,dsb.p,dsout.p,SM,SN,SK,SK);
+            if(t==2)subgroup_u32_kernel<8><<<(SM*SN*8+127)/128,128>>>(dsa.p,dsb.p,dsout.p,SM,SN,SK,SK);
+            ck(cudaGetLastError());ck(cudaDeviceSynchronize());
+            ck(cudaMemcpy(sg.data(),dsout.p,sg.size()*4,cudaMemcpyDeviceToHost));
+            size_t bad=compare(sg,sr,names[t],dev,SK,SN);
+            std::printf("[GATE] device=%d %s_STRESS match=%zu/%d %s\n",dev,names[t],sg.size()-bad,SM*SN,bad?"FAIL":"PASS");
+            if(bad)fail=true;
+        }
         Timer timer;std::vector<uint32_t> got(M*N);
-        for(int z=0;z<3;++z)for(int mode=0;mode<9;++mode){
-            int k=ks[z];const char* names[]={"CUDA_B200_EXACT","NATIVE_FP8","FP16_CHAIN","FP16_GROUP_RTZ","CUDA_B200_WARP_EXACT","INT8_SPLIT_CORRECTED","INT8_SIX_MMA","SUBGROUP4_EXACT","SUBGROUP8_EXACT"};
+        for(int z=0;z<3;++z)for(int mode=0;mode<12;++mode){
+            int k=ks[z];const char* names[]={"CUDA_B200_EXACT","NATIVE_FP8","FP16_CHAIN","FP16_GROUP_RTZ","CUDA_B200_WARP_EXACT","INT8_SPLIT_CORRECTED","INT8_SIX_MMA","SUBGROUP4_EXACT","SUBGROUP8_EXACT","SUBGROUP2_U32","SUBGROUP4_U32","SUBGROUP8_U32"};
             const char* name=names[mode];
             auto launch=[&](){
                 switch(mode){
@@ -550,6 +613,9 @@ int main(int argc,char** argv){
                     case 6:int8_six_kernel<<<((M/16)*(N/8)+3)/4,128>>>(da.p,db.p,da6.p,db6.p,dc.p,M,N,k,K);break;
                     case 7:subgroup_exact_kernel<4><<<(M*N*4+127)/128,128>>>(da.p,db.p,dc.p,M,N,k,K);break;
                     case 8:subgroup_exact_kernel<8><<<(M*N*8+127)/128,128>>>(da.p,db.p,dc.p,M,N,k,K);break;
+                    case 9:subgroup_u32_kernel<2><<<(M*N*2+127)/128,128>>>(da.p,db.p,dc.p,M,N,k,K);break;
+                    case 10:subgroup_u32_kernel<4><<<(M*N*4+127)/128,128>>>(da.p,db.p,dc.p,M,N,k,K);break;
+                    case 11:subgroup_u32_kernel<8><<<(M*N*8+127)/128,128>>>(da.p,db.p,dc.p,M,N,k,K);break;
                 }
                 ck(cudaGetLastError());
             };
@@ -571,6 +637,45 @@ int main(int argc,char** argv){
             std::printf("[SUMMARY] device=%d backend=%s K=%d match=%zu/%d mismatch=%zu ms=%.6f TMAC_s=%.6f tickets_bad=%zu tickets_checked=%d status=%s\n",
                 dev,name,k,got.size()-bad,M*N,bad,ms,double(M)*N*k/(double(ms)*1e9),badtickets,z==2?80:0,(bad||badtickets)?(must_match?"FAIL":"EXPECTED_OR_DIAGNOSTIC_MISMATCH"):"PASS");
         }
+
+        // Saturation/shape probe: repeat existing rows without changing the
+        // numerical inputs. All 655360 outputs checked against mapped CPU oracle.
+        // This is a scheduling/load probe, not a new independent fixture.
+        constexpr int LM=4*M,LN=4*N;
+        std::vector<uint8_t> la(size_t(LM)*K),lb(size_t(LN)*K);
+        for(int r=0;r<LM;++r)std::memcpy(la.data()+size_t(r)*K,a.data()+size_t(r%M)*K,K);
+        for(int c=0;c<LN;++c)std::memcpy(lb.data()+size_t(c)*K,b.data()+size_t(c%N)*K,K);
+        Buffer<uint8_t> lda(la.size()),ldb(lb.size());Buffer<uint32_t> lout(size_t(LM)*LN);
+        ck(cudaMemcpy(lda.p,la.data(),la.size(),cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(ldb.p,lb.data(),lb.size(),cudaMemcpyHostToDevice));
+        std::vector<uint32_t> lg(size_t(LM)*LN);
+        for(int t=0;t<5;++t){
+            const char* names[]={"NATIVE_FP8","SUBGROUP4_EXACT","SUBGROUP2_U32","SUBGROUP4_U32","SUBGROUP8_U32"};
+            auto launch=[&](){
+                if(t==0)native_kernel<<<(LM/16)*(LN/8),32>>>(lda.p,ldb.p,lout.p,LM,LN,K,K);
+                if(t==1)subgroup_exact_kernel<4><<<(LM*LN*4+127)/128,128>>>(lda.p,ldb.p,lout.p,LM,LN,K,K);
+                if(t==2)subgroup_u32_kernel<2><<<(LM*LN*2+127)/128,128>>>(lda.p,ldb.p,lout.p,LM,LN,K,K);
+                if(t==3)subgroup_u32_kernel<4><<<(LM*LN*4+127)/128,128>>>(lda.p,ldb.p,lout.p,LM,LN,K,K);
+                if(t==4)subgroup_u32_kernel<8><<<(LM*LN*8+127)/128,128>>>(lda.p,ldb.p,lout.p,LM,LN,K,K);
+                ck(cudaGetLastError());
+            };
+            auto timed=[&](int reps){
+                ck(cudaEventRecord(timer.a));for(int j=0;j<reps;++j)launch();
+                ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));
+                float ms=0;ck(cudaEventElapsedTime(&ms,timer.a,timer.b));return ms/reps;
+            };
+            for(int j=0;j<4;++j)launch();ck(cudaDeviceSynchronize());
+            float cal=timed(4);int reps=std::max(4,std::min(1000,int(50.0f/(cal>0.0001f?cal:0.0001f))));
+            float ts[3]={timed(reps),timed(reps),timed(reps)};std::sort(ts,ts+3);
+            ck(cudaMemcpy(lg.data(),lout.p,lg.size()*4,cudaMemcpyDeviceToHost));
+            size_t bad=0;
+            for(int r=0;r<LM;++r)for(int c=0;c<LN;++c)bad+=lg[size_t(r)*LN+c]!=ref[2][(r%M)*N+(c%N)];
+            bool must_match=t!=0||p.major==12;
+            if(must_match&&bad)fail=true;
+            std::printf("[SCALE] device=%d backend=%s M=%d N=%d K=%d match=%zu/%zu mismatch=%zu reps=%d min_ms=%.6f median_ms=%.6f max_ms=%.6f TMAC_s=%.6f status=%s\n",
+                dev,names[t],LM,LN,K,lg.size()-bad,lg.size(),bad,reps,ts[0],ts[1],ts[2],double(LM)*LN*K/(double(ts[1])*1e9),bad?(must_match?"FAIL":"DIAGNOSTIC_MISMATCH"):"PASS");
+        }
+
     }
     if(!tested)throw std::runtime_error("no SM89/SM120 GPU found");
     return fail?3:0;

@@ -24,3 +24,7 @@ Adds INT8_SPLIT_CORRECTED: signed radix-128 decomposition of exact E4M3 fixed-po
 ## Alpha 0.4
 
 Adds exact radix-64 six-MMA cross-term reconstruction (three diagonal and three pair-sum MMAs). The pair sums fit signed INT8, including all finite E4M3 magnitudes. CPU checks all 32768 rank-32 raw stress dots before GPU runs. Adds two subgroup exact kernels (4 and 8 lanes per output), retaining decoded products between anchor reduction and alignment. All three new paths must pass stress and original fixture/ticket gates. Keeps Alpha 0.3 backends for direct comparison. Six prepacked planes rather than three increase input bandwidth; correction is unchanged, so a speedup is not guaranteed. All timings remain small-matrix kernel-only measurements.
+
+## Alpha 0.5
+
+The Alpha 0.4 idle run confirmed that subgroup4 is the fastest exact backend even with mining stopped. Adds 2/4/8-lane variants using separate unsigned 32-bit positive/negative accumulators. Both channels are bounded by 32*(225<<19)+(0xffffff<<2) < 2^32 for one rank-32 group, avoiding signed overflow. Original fixture and seeded stress gates are mandatory. Adds M=640,N=1024,K=1024 repeated-row shape probe, with 655360 output cells checked against mapped original reference (not new independent vectors). Runs native FP8, subgroup4 and three U32 paths at that shape. Kernel-only timings; no pool/proof throughput claim. Test with mining off and unchanged clock/power settings.
