@@ -233,3 +233,48 @@ pub fn ada_quant_cpu26(e:&[u8],f:&[u8],v:&[u8],row:&[[u32;3]],m:usize,n:usize)->
         Ok(())
     })?;Ok(out)
 }
+
+pub fn ada_cached27<F>(header:&IncompleteBlockHeader,proof:&PlainProofV4,a:&[u8],b:&[u8],cache:&mut AdaPrepCache25,cal:bool,mut gpu:F)->Result<(Vec<u8>,Vec<u8>,[u8;32],bool)>
+where F:FnMut(&[u8],&[u8],&[u8],&[[u32;3]],usize,usize)->Result<Vec<u8>>{
+    use crate::v4::api::{noise::sample_noise,compute::bf16_max,dtype::{bf16_to_f32,f32_to_bf16,f32_to_fp8_e4m3,f32_biased_exponent},quantization::{NORM_FLOOR,DOWNSCALE_MIN_SCALED_RMS,DOWNSCALING_OFFSET},utils::{downscale_g,E4M3_EXPONENT_BIAS}};
+    use plonky2_maybe_rayon::*;
+    let (_,pp)=proof.parse_proof(header)?;
+    let k=pp.common_dim() as usize;let rank=pp.rank() as u16;
+    ensure!(rank==32&&k==4096&&a.len()%k==0&&b.len()%k==0,"prep26 geometry");
+    let seeds=pp.noise_seeds(header);let reuse=cache.seed_b==Some(seeds.b);
+    let ra:Vec<u32>=(0..(a.len()/k)as u32).collect();
+    let rb:Vec<u32>=if reuse{vec![]}else{(0..(b.len()/k)as u32).collect()};
+    let noise=sample_noise(k,rank,seeds,&ra,&rb);let quant=Fp8E4M3Quant::new(pp.common().device);
+    let mut build=|v:&[u8],n:&OperandNoise|->Result<Vec<u8>>{
+        let t=std::time::Instant::now();
+        let ints:Vec<i8>=v.iter().map(|&x|x as i8).collect();
+        let rows=ints.len()/k;let scales=vec![0x3f80u16;ints.len()/BLOCK_SIZE];
+        let chunks:Result<Vec<Vec<(u16,u16)>>>=(0..rows.div_ceil(32)).into_par_iter().map(|i|{
+            let lo=i*32;let hi=(lo+32).min(rows);
+            exact_norms(&ints[lo*k..hi*k],&scales[lo*k/BLOCK_SIZE..hi*k/BLOCK_SIZE],hi-lo,k,BLOCK_SIZE)
+        }).collect();
+        let norms=chunks?.concat();let floor=f32_to_bf16(NORM_FLOOR)?;
+        let mut ab=Vec::with_capacity(rows);let mut rms=Vec::with_capacity(rows);
+        for &(l2,linf) in &norms{
+            let l2=bf16_max(l2,floor);let linf=bf16_max(linf,floor);
+            let (a,b)=quant.derive_row_scales(l2,linf,32)?;
+            let a=bf16_to_f32(a);let b=bf16_to_f32(b);ab.push((a,b));rms.push(a*bf16_to_f32(l2));
+        }
+        let gs=downscale_g(&rms,pp.common().device);let mut row=Vec::with_capacity(rows);
+        for i in 0..rows{
+            let x=rms[i];ensure!(x.is_finite()&&x>=DOWNSCALE_MIN_SCALED_RMS,"invalid scaled RMS");
+            let exp=f32_biased_exponent(x)as i32-127-DOWNSCALING_OFFSET+E4M3_EXPONENT_BIAS;
+            ensure!((0..=15).contains(&exp),"downscale exponent out of range");
+            let thresh=f32_to_fp8_e4m3(gs[i]*x)?;
+            row.push([ab[i].0.to_bits(),ab[i].1.to_bits(),((exp as u32)<<8)|thresh as u32]);
+        }
+        let cpu_s=t.elapsed().as_secs_f64();let t=std::time::Instant::now();
+        let out=gpu(&n.e,&n.f,v,&row,rows,k)?;
+        ensure!((cal&&out.len()==v.len()&&out.iter().all(|x|x&127!=127))||(!cal&&out.is_empty()),"invalid resident quant output");
+        println!("[PREP26_STAGE] rows={rows} cpu_scales_s={cpu_s:.6} gpu_noise_quant_pipe_s={:.6}",t.elapsed().as_secs_f64());
+        Ok(out)
+    };
+    let qa=build(a,&noise.a)?;
+    if !reuse{cache.qb=build(b,&noise.b)?;cache.seed_b=Some(seeds.b);}
+    Ok((qa,if cal{cache.qb.clone()}else{Vec::new()},pp.jackpot_key(header),reuse))
+}

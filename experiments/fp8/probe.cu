@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <algorithm>
 #include <memory>
+#include <map>
 #include <cmath>
 #include <iostream>
 #ifdef _WIN32
@@ -1169,6 +1170,9 @@ __global__ void quant26(const uint8_t* raw,const uint32_t* row,const uint32_t* n
 #pragma unroll
     for(int j=0;j<4;++j)out[i+j]=(coin&&(q[j]&127)<(meta&255))?uint8_t((q[j]&128)|((meta>>8)<<3)|(q[j]&7)|1):q[j];
 }
+__global__ void quant_samples27(const uint8_t* q,uint8_t* samples,size_t cells){
+    int i=threadIdx.x;if(i<64){size_t at=(size_t(i/4)*(cells/4-1)/15)*4+i%4;samples[i]=q[at];}
+}
 static int gpu_loop26(int dev){
 #ifdef _WIN32
     _setmode(_fileno(stdin),_O_BINARY);_setmode(_fileno(stdout),_O_BINARY);
@@ -1182,17 +1186,38 @@ static int gpu_loop26(int dev){
     std::vector<uint8_t> ea(maxm*32),fb(n*32),last_f;
     std::vector<uint8_t> hr(size_t(maxm)*n),hq(size_t(maxm)*n);std::vector<uint32_t> meta(size_t(maxm)*3);
     std::string mode="AUTO";char cmd[32768];
+    std::map<unsigned,ResidentJob27> jobs;
+    std::shared_ptr<Buffer<uint8_t>> current_b;
+    Buffer<uint8_t> qsample(64);
     std::fprintf(stderr,"[GPU_CONTEXT26] device=%d single_context=1\n",dev);
     while(std::fgets(cmd,sizeof(cmd),stdin)){
         std::string line(cmd);while(!line.empty()&&(line.back()=='\n'||line.back()=='\r'))line.pop_back();
         if(line=="STOP")return 0;
-        if(line.rfind("S ",0)==0){
-            std::string dir=line.substr(2);int rc=production_scan21(dir,false,dir,dev,mode);if(rc)return rc;
-            std::ifstream in(dir+"/worker-stats.txt");if(!(in>>mode))throw std::runtime_error("worker stats missing");
+        if(line.rfind("F ",0)==0){
+            unsigned seq=std::stoul(line.substr(2));auto& j=jobs.at(seq);
+            if(!j.a||!current_b)throw std::runtime_error("job operands missing");
+            j.b=current_b;std::fputc(0xa7,stdout);continue;
+        }
+        if(line.rfind("B ",0)==0){
+            unsigned count=std::stoul(line.substr(2));if(!count||count>4)throw std::runtime_error("bad batch count");
+            std::vector<std::pair<unsigned,std::string>> batch;
+            for(unsigned i=0;i<count;++i){
+                if(!std::fgets(cmd,sizeof(cmd),stdin))throw std::runtime_error("truncated scan batch");
+                std::string arg(cmd);while(!arg.empty()&&(arg.back()=='\n'||arg.back()=='\r'))arg.pop_back();
+                auto sep=arg.find(' ');if(sep==std::string::npos)throw std::runtime_error("batch frame");
+                batch.emplace_back(std::stoul(arg.substr(0,sep)),arg.substr(sep+1));
+            }
+            std::printf("[GPU_BATCH27] device=%d independent_jobs=%u\n",dev,count);
+            for(auto& item:batch){
+                auto& dir=item.second;int rc=production_scan21(dir,false,dir,dev,mode,&jobs.at(item.first));if(rc)return rc;
+                std::ifstream in(dir+"/worker-stats.txt");if(!(in>>mode))throw std::runtime_error("worker stats missing");
+                jobs.erase(item.first);
+            }
             std::printf("[GPU_DONE25] %s\n",mode.c_str());continue;
         }
-        if(line.rfind("Q ",0)!=0)throw std::runtime_error("bad GPU26 command");
-        uint32_t m=std::stoul(line.substr(2));size_t cells=size_t(m)*n;
+        unsigned m=0,seq=0,cal=0;
+        if(std::sscanf(line.c_str(),"Q %u %u %u",&m,&seq,&cal)!=3)throw std::runtime_error("bad GPU27 command");
+        size_t cells=size_t(m)*n;
         if(!m||m>uint32_t(maxm)||m%16)throw std::runtime_error("noise shape");
         if(std::fread(ea.data(),1,m*32,stdin)!=m*32||std::fread(fb.data(),1,n*32,stdin)!=n*32)throw std::runtime_error("noise input truncated");
         if(std::fread(hr.data(),1,cells,stdin)!=cells||std::fread(meta.data(),4,m*3,stdin)!=m*3)throw std::runtime_error("quant input truncated");
@@ -1208,7 +1233,14 @@ static int gpu_loop26(int dev){
             kernel15<4,64,1,1,2,0,true,true,false><<<((m/16)*(n/8)+3)/4,128>>>(a.p,b.p,ad.p,bd.p,am.p,bm.p,out.p,m,n,32,nullptr);
         }
         ck(cudaGetLastError());quant26<<<(cells/4+255)/256,256>>>(raw.p,rows.p,out.p,quant.p,m,n);ck(cudaGetLastError());
-        ck(cudaMemcpy(hq.data(),quant.p,cells,cudaMemcpyDeviceToHost));
+        auto store=std::make_shared<Buffer<uint8_t>>(cells);
+        ck(cudaMemcpyAsync(store->p,quant.p,cells,cudaMemcpyDeviceToDevice));
+        quant_samples27<<<1,64>>>(store->p,qsample.p,cells);ck(cudaGetLastError());
+        uint8_t check[64];ck(cudaMemcpy(check,qsample.p,64,cudaMemcpyDeviceToHost));
+        if(cal)ck(cudaMemcpy(hq.data(),store->p,cells,cudaMemcpyDeviceToHost));
+        if(m==1600){if(jobs.count(seq))throw std::runtime_error("duplicate A");jobs[seq].a=store;}
+        else if(m==10240){current_b=store;}
+        else throw std::runtime_error("unexpected operand size");
         // Check 64 cells against independent scalar exact noise and host FP8 rounding.
         for(int z=0;z<16;++z){
             size_t i=(size_t(z)*(cells/4-1)/15)*4,r=i/n;float av,bv;std::memcpy(&av,&meta[r*3],4);std::memcpy(&bv,&meta[r*3+1],4);
@@ -1216,9 +1248,9 @@ static int gpu_loop26(int dev){
             uint32_t cb;std::memcpy(&cb,&f[0],4);bool coin=((cb>>8)&127)<112;
             for(int j=0;j<4;++j){uint32_t u;std::memcpy(&u,&f[j],4);uint8_t q=encode_fp8_host26(u);uint32_t mt=meta[r*3+2];
                 uint8_t want=(coin&&(q&127)<(mt&255))?uint8_t((q&128)|((mt>>8)<<3)|(q&7)|1):q;
-                if(want!=hq[i+j])throw std::runtime_error("GPU quant26 exact sample mismatch");}
+                if(want!=check[z*4+j])throw std::runtime_error("GPU quant26 exact sample mismatch");}
         }
-        if(std::fwrite(hq.data(),1,cells,stdout)!=cells||std::fflush(stdout))throw std::runtime_error("quant26 output failed");
+        if(cal){if(std::fwrite(hq.data(),1,cells,stdout)!=cells)throw std::runtime_error("quant calibration output failed");}else if(std::fputc(0xa7,stdout)==EOF)throw std::runtime_error("quant ack failed");if(std::fflush(stdout))throw std::runtime_error("quant flush failed");
         std::fprintf(stderr,"[QUANT26_GPU] device=%d rows=%u cols=%d cached_F=%d exact_cells=64 PASS\n",dev,m,n,int(cached));
     }return 0;
 }

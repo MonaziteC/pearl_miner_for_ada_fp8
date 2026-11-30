@@ -105,6 +105,11 @@ struct ContinuousTelemetry26{
     ~ContinuousTelemetry26(){stop();}
 };
 
+static void preflight27(Log& log){
+    // NVSMI query in a separate process with stdout captured in the log.
+    // A sustained busy test is rejected by the user-visible gate below in Rust.
+    log.line("[PREFLIGHT27] No clocks modified. Close other GPU workloads. Live test uses four fresh jobs per batch.");
+}
 static fs::path node_config23(const fs::path& root){
     for(const auto& path: {root/L"regtest.conf",root.parent_path()/L"Pearl-Regtest"/L"regtest.conf",fs::path(L"D:\\Pearl-Regtest\\regtest.conf"),fs::path(L"C:\\Pearl-Regtest\\regtest.conf")})
         if(fs::is_regular_file(path))return fs::absolute(path);
@@ -131,7 +136,7 @@ static int execute(bool selftest){
     Log log(logfile);
     bool ok=false;
     try{
-        log.line("Pearl V4 Local Miner 0.26 - one-click edition");
+        log.line("Pearl V4 Local Miner 0.27 - one-click edition");
         log.line("[RUN] "+std::string(stamp));
         log.line("[LOG] "+logfile.generic_string());
         if(!fs::is_regular_file("fp8-engine.exe")||!fs::is_regular_file("v4-official.exe")||
@@ -143,6 +148,7 @@ static int execute(bool selftest){
         }else{
             auto cfg=node_config23(root);
             log.line("[STAGE] Start local TCP pool and both GPU workers, using live Regtest node.");
+            preflight27(log);
             telemetry(log,"BEFORE_GPU");
             ContinuousTelemetry26 monitor(folder);
             DWORD status=run(log,root/L"v4-official.exe",{L"local-run",cfg.wstring(),folder.generic_wstring(),(root/L"fp8-engine.exe").wstring()});
