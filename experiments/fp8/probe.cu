@@ -477,15 +477,7 @@ HD inline void blake3_keyed64(const uint32_t *key, uint32_t *m, uint32_t *out) {
 }
 
 
-static std::vector<uint8_t> read(const std::string& path,size_t expected){
-    std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("cannot open "+path);
-    std::vector<uint8_t> v(expected);f.read(reinterpret_cast<char*>(v.data()),expected);
-    if(size_t(f.gcount())!=expected||f.peek()!=EOF)throw std::runtime_error("incorrect fixture length "+path+" expected="+std::to_string(expected)+" read="+std::to_string(f.gcount()));
-    return v;
-}
-static uint32_t le(const uint8_t* p){
-    return uint32_t(p[0])|(uint32_t(p[1])<<8)|(uint32_t(p[2])<<16)|(uint32_t(p[3])<<24);
-}
+#include "../../kernels/scan_runtime.cuh"
 static size_t tickets(const std::vector<uint32_t>& out,const std::vector<uint8_t>& key,const std::vector<uint8_t>& want,int m,int n){
     uint32_t k[8];for(int i=0;i<8;++i)k[i]=le(key.data()+4*i);
     size_t bad=0;
@@ -501,15 +493,6 @@ static size_t tickets(const std::vector<uint32_t>& out,const std::vector<uint8_t
     }
     return bad;
 }
-static void ck(cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));}
-template<class T> struct Buffer{
-    T* p=nullptr;explicit Buffer(size_t n){ck(cudaMalloc(reinterpret_cast<void**>(&p),n*sizeof(T)));}
-    ~Buffer(){if(p)cudaFree(p);} Buffer(const Buffer&)=delete;Buffer& operator=(const Buffer&)=delete;
-};
-struct Timer{
-    cudaEvent_t a{},b{};Timer(){ck(cudaEventCreate(&a));ck(cudaEventCreate(&b));}
-    ~Timer(){cudaEventDestroy(a);cudaEventDestroy(b);}
-};
 static size_t compare(const std::vector<uint32_t>& got,const std::vector<uint32_t>& ref,const char* name,int dev,int k,int n){
     size_t bad=0;for(size_t i=0;i<ref.size();++i)if(got[i]!=ref[i]){
         if(bad==0)std::printf("[FIRST_DIFF] device=%d backend=%s K=%d row=%zu col=%zu expected=%08x got=%08x\n",dev,name,k,i/n,i%n,ref[i],got[i]);++bad;
@@ -1108,7 +1091,7 @@ static bool native_cross16(int dev,const std::vector<uint8_t>& a,const std::vect
 
 #include "../v4bridge/gpu_replay.cuh"
 #ifdef PEARL_SCAN21
-#include "../../kernels/ada_v4_scan.cuh"
+#include "../../kernels/scan_host_api.cuh"
 #endif
 
 

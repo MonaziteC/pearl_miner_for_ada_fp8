@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: ISC
 // V31 exact replay: apply narrow-domain proof before exponent search.
 // No change to the consensus K32 order, carry, per-product truncation or fold.
-struct Meta31 {
-    ExpPlanes ep;
-    ProductPlanes tz; // 5 bitplanes, ctz(abs(fixed_fp8)), zero excluded
-    uint32_t range;   // [4:0] min exponent, [9:5] max exponent, [14:10] min ctz
-};
 HD inline int tz31(uint32_t x){
     if(!x)return 31;
 #ifdef __CUDA_ARCH__
@@ -52,9 +47,6 @@ HD inline uint32_t tail_exact31(const ProductPlanes& a,const ProductPlanes& b,ui
     v[5]=c;
     return lt31<6>(v,mask,sh);
 }
-struct Stats31{
-    unsigned long long groups=0,empty=0,carry_anchor=0,no_residue=0,candidates=0,nonzero=0,narrow=0,bad=0;
-};
 HD inline int32_t finish_residue31(uint8_t a,uint8_t b,uint32_t mask){
     // Unsigned modulo multiplication is exact for the requested low bits,
     // even if the full magnitude product exceeds 32 bits.
@@ -179,7 +171,7 @@ template<int M> static bool cpu_mode31(const std::vector<uint8_t>& a,const std::
     }
     return true;
 }
-static bool cpu_gate31(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,int m,int n,int k){
+bool cpu_gate31(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,int m,int n,int k){
     bool ok=true;
 #define CPU31(M) {Stats31 st{};bool pass=cpu_mode31<M>(a,b,m,n,k,st);ok=ok&&pass;std::printf("[REPLAY31_CPU_GATE] mode=%d groups=%llu carry_anchor=%llu no_candidates=%llu candidates=%llu nonzero=%llu narrow=%llu bad=%llu %s\n",M,st.groups,st.carry_anchor,st.no_residue,st.candidates,st.nonzero,st.narrow,st.bad,pass?"PASS":"FAIL");}
     CPU31(0);CPU31(1);CPU31(2);CPU31(3);CPU31(4);CPU31(5);

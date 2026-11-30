@@ -34,7 +34,7 @@ HD inline int digit30(int x,int p){
     return p==0?l:p==1?h:l+h;
 }
 HD inline int weight30(int p){return p==0?-511:p==1?261632:512;}
-static bool arithmetic30_cpu(){
+bool arithmetic30_cpu(){
     int maxv=0;size_t checked=0;
     for(int a=0;a<256;++a)if((a&127)!=127){
         int x=fixed_fp8(uint8_t(a));
@@ -105,26 +105,6 @@ template<bool HALF,bool PREF> __device__ __forceinline__ void raw30(
                 for(int q=0;q<4;++q)raw[j][q]+=int64_t(__float2int_rz(d[q]))*weight30(p);
             }
         }
-    }
-}
-__device__ __forceinline__ void finish30(uint32_t (&prev)[4][4],int tr,int tc,int n,int m,
- const uint32_t* key,const uint32_t* bound,uint32_t* count,uint32_t* hits,uint32_t* digests){
-    int lane=threadIdx.x&31,t=lane&3;
-    uint32_t lo=0,hi=0;
-#pragma unroll
-    for(int j=0;j<4;++j)for(int v=0;v<4;++v){
-        if(t==v){lo=scan_fold21(scan_fold21(lo,prev[j][0]),prev[j][1]);hi=scan_fold21(scan_fold21(hi,prev[j][2]),prev[j][3]);}
-        lo=__shfl_sync(0xffffffffu,lo,v,4);hi=__shfl_sync(0xffffffffu,hi,v,4);
-    }
-    uint32_t words[16];
-#pragma unroll
-    for(int i=0;i<8;++i){words[i]=__shfl_sync(0xffffffffu,lo,4*i);words[8+i]=__shfl_sync(0xffffffffu,hi,4*i);}
-    if(lane==0){
-        uint32_t d[8],kk[8];for(int i=0;i<8;++i)kk[i]=key[i];blake3_keyed64(kk,words,d);
-        size_t id=size_t(tr)*(n/32)+tc;
-        if(digests)for(int i=0;i<8;++i)digests[id*8+i]=d[i];
-        bool ok=true;for(int i=7;i>=0;--i){if(d[i]>bound[i]){ok=false;break;}if(d[i]<bound[i])break;}
-        if(ok){uint32_t x=atomicAdd(count,1u);if(x<uint32_t((m/16)*(n/32)))hits[x]=(uint32_t(tr)<<16)|uint32_t(tc);}
     }
 }
 template<bool BOUNDS> __device__ __forceinline__ void replay30(
