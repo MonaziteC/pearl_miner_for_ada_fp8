@@ -1,4 +1,4 @@
-name: Pearl V4 local miner V30
+name: Pearl V4 local miner V31
 on:
   push:
     branches: [main]
@@ -7,6 +7,7 @@ on:
       - 'experiments/fp8/**'
       - 'kernels/ada_v4_scan.cuh'
       - 'kernels/ada_v30_hybrid.cuh'
+      - 'kernels/ada_v31_replay.cuh'
       - 'kernels/f780.cu'
       - '.github/workflows/official-v4-benchmark.yml'
   workflow_dispatch:
@@ -156,7 +157,7 @@ jobs:
           Remove-Item dist/logs -Recurse -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V4-Local-Miner-030-Windows-OneClick
+          name: Pearl-V4-Local-Miner-031-Windows-OneClick
           path: dist/
           if-no-files-found: error
   verifier-windows:
