@@ -59,7 +59,7 @@ __global__ void v4_jackpot(const uint32_t* mat,const uint8_t* keys,const uint8_t
     uint8_t* r=result+size_t(id)*33;r[0]=v4_wins(digest,bounds+32*id);
     for(int i=0;i<32;++i)r[i+1]=digest[i];for(int i=0;i<64;++i)msgs[size_t(id)*64+i]=msg[i];
 }
-static int v4_bench(const std::string& dir,bool cpu_only){
+static int v4_bench(const std::string& dir,bool cpu_only,const std::string& results_dir=""){
     std::ifstream f(dir+"/jobs.bin",std::ios::binary);uint8_t prefix[12];
     f.read(reinterpret_cast<char*>(prefix),12);
     if(!f||std::memcmp(prefix,"PRLV4B01",8))throw std::runtime_error("invalid official V4 job bundle");
@@ -129,7 +129,7 @@ static int v4_bench(const std::string& dir,bool cpu_only){
         bool ok=!bad&&!hashbad&&!hitbad&&expected_accepted==size_t(accepted);
         std::printf("[V4_GPU_GATE] device=%d name=%s backend=%s cells_bad=%zu jackpot_bad=%zu hit_bad=%zu gpu_hits=%zu expected_official_accepted=%zu %s\n",dev,prop.name,native?"NATIVE_FP8":"TOOM64_SLAB",bad,hashbad,hitbad,hits,expected_accepted,ok?"PASS":"FAIL");
         if(!ok){fail=true;continue;}
-        std::string path=dir+"/gpu-"+std::to_string(dev)+".bin";
+        std::string path=(results_dir.empty()?dir:results_dir)+"/gpu-"+std::to_string(dev)+".bin";
         std::ofstream g(path,std::ios::binary);g.write(reinterpret_cast<const char*>(gr.data()),gr.size());g.close();
         if(!g)throw std::runtime_error("cannot write "+path);
         for(int i=0;i<4;++i)launch();ck(cudaDeviceSynchronize());

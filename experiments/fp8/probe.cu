@@ -1101,8 +1101,9 @@ static bool native_cross16(int dev,const std::vector<uint8_t>& a,const std::vect
 #include "../v4bridge/gpu_replay.cuh"
 
 int main(int argc,char** argv){
+ std::setvbuf(stdout,nullptr,_IONBF,0);std::setvbuf(stderr,nullptr,_IONBF,0);
  try{
-    if(argc==3&&std::string(argv[1])=="--v4-jobs")return v4_bench(argv[2],false);
+    if((argc==3||argc==4)&&std::string(argv[1])=="--v4-jobs")return v4_bench(argv[2],false,argc==4?argv[3]:argv[2]);
     if(argc==3&&std::string(argv[1])=="--v4-cpu")return v4_bench(argv[2],true);
     bool cpu_only=false,legacy=false;std::string dir="testdata/fp8";
     for(int i=1;i<argc;++i){std::string arg=argv[i];if(arg=="--cpu-only")cpu_only=true;else if(arg=="--legacy")legacy=true;else if(arg=="--fixture"&&i+1<argc)dir=argv[++i];else throw std::runtime_error("usage: fp8-probe [--cpu-only] [--legacy] [--fixture DIR]");}

@@ -1,11 +1,13 @@
-# Official Pearl V4 benchmark (Alpha 0.16 integration)
+Pearl V4 Test - One-click Windows package
 
-Official source pinned at https://github.com/pearl-research-labs/pearl/commit/78adf84e71ac24abc01f0174882a6efd329daf4c. Original consensus functions are unchanged. Local export clones the official CPU miner's one-candidate generator, without retry/filtering; independent proof openings, header, noise, prequant, jackpot policy and difficulty checked by official zk-pow. 256 dense 16x16x1024 candidates, each with its own proposed header. No real block submission, no pool, no ZK proof generation, no chain sync.
+1. Extract the ENTIRE archive into a writable directory.
+2. Close mining software for an idle benchmark, then double-click Pearl-V4-Test.exe.
+3. The console shows live CPU/GPU progress and official proof verification.
+4. Explorer selects the automatically saved log on completion.
+   Send logs/<timestamp>/pearl-v4-test.log for analysis.
+5. Press Enter to close the console.
 
-Windows: unpack official-v4-gpu-windows and official-v4-verifier-windows into the same directory, then:
+No PowerShell, Python, WSL, additional download, wallet, network or administrator privileges required for the test. The NVIDIA driver must support CUDA 12.8.1 compiled SM89/SM120 binaries. The launcher resolves its own directory; every run gets separate logs and GPU results. Failures are logged; old results are never reused. Only SM89 runs our simulated backend; SM120 runs native FP8 reference. GPU detection is automatic. CI exercises the exact packaged launcher with --self-test (CPU only), including launch from another working directory and log creation.
 
-    .\fp8-probe.exe --v4-jobs v4_jobs
-    .\v4-official.exe verify v4_jobs v4_jobs/gpu-0.bin
-    .\v4-official.exe verify v4_jobs v4_jobs/gpu-1.bin
-
-GPU ordinals follow [V4_GPU_GATE]. SM89 uses exact Toom64 slab encoding, SM120 uses only native FP8. Both independently compare all cells, folded messages, digests and target decisions; GPU hits re-opened by official verifier CLI. Results include policy rejects, which are not valid shares. Linux verifier included as fallback (WSL, compatible Linux runtime). Benchmark reports candidate tiles/s and TMAC/s including GPU encoding, GEMM and jackpot on preloaded inputs. Repeated timing is a synthetic replay, not fresh job generation or pool hashrate; no performance claims about commitment creation, ZK proving or network. Small independent job geometry differs from production huge GEMM. Windows build CI has no GPU; GPU results must come from hardware.
+Official source pinned at https://github.com/pearl-research-labs/pearl/commit/78adf84e71ac24abc01f0174882a6efd329daf4c.
+256 independent dense 16x16x1024 candidates, each with its own proposed header. Official verifier rules unchanged. Tests compare cells, folded messages, digests, difficulty decisions and independently re-open GPU hits. Timed scope is preloaded encode/GEMM/Jackpot, not full pool mining or ZK proof generation. No network submission. Engine and verifier are included as helper executables; launch only Pearl-V4-Test.exe.

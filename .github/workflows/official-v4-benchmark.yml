@@ -38,7 +38,7 @@ jobs:
             v4-official-linux
           if-no-files-found: error
   gpu-windows:
-    needs: oracle
+    needs: [oracle, verifier-windows]
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
@@ -47,6 +47,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: official-v4-jobs-and-linux-verifier
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: official-v4-verifier-windows
           path: dist
       - uses: Jimver/cuda-toolkit@v0.2.36
         with:
@@ -59,14 +63,28 @@ jobs:
       - name: Compile protocol GPU replay and run CPU gate
         shell: pwsh
         run: |
-          nvcc -O3 -std=c++17 -cudart static -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 experiments/fp8/probe.cu -o dist/fp8-probe.exe
+          nvcc -O3 -std=c++17 -cudart static -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 experiments/fp8/probe.cu -o dist/fp8-engine.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./dist/fp8-probe.exe --v4-cpu dist/v4_jobs
+          ./dist/fp8-engine.exe --v4-cpu dist/v4_jobs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item experiments/v4bridge/README.md dist/V4-README.md
+          cl /nologo /O2 /MT /EHsc /std:c++17 /DUNICODE /D_UNICODE experiments/v4bridge/launcher.cpp /Fe:dist/Pearl-V4-Test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item dist/v4-official-linux -ErrorAction SilentlyContinue
+          Copy-Item experiments/v4bridge/README.md dist/README.txt
+      - name: Smoke-test packaged double-click launcher
+        shell: pwsh
+        run: |
+          Push-Location $env:RUNNER_TEMP
+          & "$env:GITHUB_WORKSPACE/dist/Pearl-V4-Test.exe" --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          $log = Get-ChildItem dist/logs -Recurse -Filter pearl-v4-test.log | Select-Object -First 1
+          if (-not $log) { throw 'Launcher did not create log' }
+          if (-not (Select-String -Path $log.FullName -SimpleMatch '[FINAL] PASS')) { throw 'Launcher log missing PASS' }
+          Remove-Item dist/logs -Recurse -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: official-v4-gpu-windows
+          name: Pearl-V4-Test-Windows-OneClick
           path: dist/
           if-no-files-found: error
   verifier-windows:
