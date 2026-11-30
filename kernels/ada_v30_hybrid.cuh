@@ -3,6 +3,8 @@
 // signed 48-bit raw results, L2 prefetch and a three-plane FP16 integer route.
 // Included after scan_fold21, weight helpers and the established replay code.
 #include <cuda/atomic>
+#include <cuda_fp16.h>
+#include <type_traits>
 template<int D> HD inline unsigned ring30(unsigned s){return s%D;}
 template<int D> static bool schedule30_cpu(){
     for(unsigned seed=1;seed<=128;++seed){
@@ -182,6 +184,7 @@ __global__ void ada_hybrid30(const uint8_t* a,const uint8_t* b,const uint8_t* ad
             }
             owner=__shfl_sync(0xffffffffu,owner,0);
             if(owner<0){__nanosleep(32);continue;}
+            __syncwarp(); // propagate the leader's acquire before overwriting shared slot
             unsigned s=next[owner],slot=ring30<D>(s);int tile=base+owner;
             int64_t raw[4][4]={};raw30<HALF,PREF>(ad,bd,m,n,ng,tile/nc*16,tile%nc*32,s,lane,raw);
 #pragma unroll
@@ -236,4 +239,48 @@ template<int MODE> __global__ void lab30(const uint8_t* a,const uint8_t* b,const
     }
     if constexpr(MODE==1)for(int j=0;j<4;++j)for(int q=0;q<4;++q)check^=prev[j][q];
     sink[tile*32+lane]=check;
+}
+
+// Same-CTA mixed-unit probe: each role processes actual K32 inputs and writes
+// a checksum and its own SM-clock span. No claim that these are mining rates.
+// MODE: 0 INT8 all warps, 1 native FP8 all warps, 2 replay all warps,
+// 3 INT8+replay, 4 FP8+replay. Mixed modes split roles equally.
+template<int MODE> __global__ void units30(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
+ const Meta15* am,const Meta15* bm,int m,int n,int k,const int64_t* rawbuf,uint32_t* sink,
+ unsigned long long* spans,int jobs){
+    int lane=threadIdx.x&31,warp=threadIdx.x/32,tile=blockIdx.x*4+warp,nc=n/32,ng=k/32;
+    if(tile>=jobs)return;
+    int r=tile/nc*16,c=tile%nc*32,g=lane>>2,t=lane&3;
+    int role=MODE==0?0:MODE==1?1:MODE==2?2:warp<2?(MODE==3?0:1):2;
+    int id[4][4]={};float fd[4][4]={};uint32_t prev[4][4]={};
+    __syncthreads();unsigned long long start=clock64();
+    for(int s=0;s<ng;++s){
+        if(role==2){
+            int64_t raw[4][4];
+#pragma unroll
+            for(int j=0;j<4;++j)for(int q=0;q<4;++q)raw[j][q]=rawbuf[(size_t(tile)*ng+s)*512+(j*4+q)*32+lane];
+            replay30<true>(a,b,am,bm,m,n,k,r,c,s,lane,raw,prev);
+        }else if(role==0){
+            auto af=adj_a8(ad+index15<5,1,16>(0,r+g,s,m,ng)+4*t,32);
+#pragma unroll
+            for(int j=0;j<4;++j){
+                auto bf=adj_b8(bd+index15<5,1,8>(0,c+8*j+g,s,n,ng)+4*t);
+                adj_mma8(af,bf,id[j]);
+            }
+        }else{
+            auto af=adj_a8(a+size_t(r+g)*k+32*s+4*t,k);
+#pragma unroll
+            for(int j=0;j<4;++j){
+                auto bf=adj_b8(b+size_t(c+8*j+g)*k+32*s+4*t);
+                float* z=fd[j];
+                asm volatile("mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 {%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
+                : "+f"(z[0]),"+f"(z[1]),"+f"(z[2]),"+f"(z[3]):"r"(af.v[0]),"r"(af.v[1]),"r"(af.v[2]),"r"(af.v[3]),"r"(bf.v[0]),"r"(bf.v[1]));
+            }
+        }
+    }
+    unsigned long long end=clock64();uint32_t check=0;
+#pragma unroll
+    for(int j=0;j<4;++j)for(int q=0;q<4;++q)check^=role==0?uint32_t(id[j][q]):role==1?__float_as_uint(fd[j][q]):prev[j][q];
+    sink[tile*32+lane]=check;
+    if(!lane){spans[tile*3]=start;spans[tile*3+1]=end;spans[tile*3+2]=role;}
 }

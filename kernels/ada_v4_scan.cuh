@@ -1007,12 +1007,32 @@ static int production_scan21(const std::string& dir,bool cpu,const std::string& 
 
 
             if(calibration){
-                constexpr int jobs30=128;
+                constexpr int jobs30=256;
                 Buffer<int64_t> raw30buf(size_t(jobs30)*(k/32)*512);Buffer<uint32_t> sink30(jobs30*32);
                 encode15<5,1,16><<<(int(asize)+127)/128,128>>>(da.p,l64.p,ad.p,am.p,m,k);
                 encode15<5,1,8><<<(int(bsize)+127)/128,128>>>(db.p,l64.p,bd.p,bm.p,n,k);ck(cudaGetLastError());
                 float a30=measure([&](){lab30<0><<<jobs30/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,m,n,k,raw30buf.p,sink30.p,jobs30);ck(cudaGetLastError());});
                 float b30=measure([&](){lab30<1><<<jobs30/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,m,n,k,raw30buf.p,sink30.p,jobs30);ck(cudaGetLastError());});
+                Buffer<unsigned long long> spans30(jobs30*3);
+                std::vector<unsigned long long> clocks30(jobs30*3);
+                auto units_report=[&](int mode30,float ms){
+                    ck(cudaMemcpy(clocks30.data(),spans30.p,clocks30.size()*sizeof(unsigned long long),cudaMemcpyDeviceToHost));
+                    double sums[3]={};int ns30[3]={};double overlap=0;int overlaps=0;
+                    for(int t=0;t<jobs30;++t){
+                        int role=int(clocks30[t*3+2]);if(role<0||role>2)throw std::runtime_error("LAB30 invalid role");
+                        sums[role]+=double(clocks30[t*3+1]-clocks30[t*3]);++ns30[role];
+                    }
+                    if(mode30>=3)for(int t=0;t<jobs30;t+=4){
+                        auto lo=std::max(clocks30[t*3],clocks30[(t+2)*3]);
+                        auto hi=std::min(clocks30[t*3+1],clocks30[(t+2)*3+1]);
+                        auto den=std::min(clocks30[t*3+1]-clocks30[t*3],clocks30[(t+2)*3+1]-clocks30[(t+2)*3]);
+                        if(den){overlap+=hi>lo?double(hi-lo)/den:0.0;++overlaps;}
+                    }
+                    std::printf("[LAB30_UNITS] mode=%d wall_ms=%.6f i8_warps=%d i8_mean_cycles=%.1f fp8_warps=%d fp8_mean_cycles=%.1f replay_warps=%d replay_mean_cycles=%.1f overlap_pct=%.2f diagnostic_only=1\n",mode30,ms,ns30[0],ns30[0]?sums[0]/ns30[0]:0,ns30[1],ns30[1]?sums[1]/ns30[1]:0,ns30[2],ns30[2]?sums[2]/ns30[2]:0,overlaps?100.0*overlap/overlaps:0.0);
+                };
+#define UNIT30(MODE) units_report(MODE,measure([&](){units30<MODE><<<jobs30/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,m,n,k,raw30buf.p,sink30.p,spans30.p,jobs30);ck(cudaGetLastError());}))
+                UNIT30(0);UNIT30(1);UNIT30(2);UNIT30(3);UNIT30(4);
+#undef UNIT30
                 encode30_half<<<(int(asize)+127)/128,128>>>(da.p,ad.p,am.p,m,k);
                 encode30_half<<<(int(bsize)+127)/128,128>>>(db.p,bd.p,bm.p,n,k);ck(cudaGetLastError());
                 float c30=measure([&](){lab30<2><<<jobs30/4,128>>>(da.p,db.p,ad.p,bd.p,am.p,bm.p,m,n,k,raw30buf.p,sink30.p,jobs30);ck(cudaGetLastError());});
