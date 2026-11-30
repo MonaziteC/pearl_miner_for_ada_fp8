@@ -432,6 +432,7 @@ template<int S> __global__ void subgroup_u32_kernel(const uint8_t* a,const uint8
 #include "adaptive_exact.cuh"
 #include "factor_exact.cuh"
 #include "crt_exact.cuh"
+#include "sparse_high.cuh"
 
 // ---- BLAKE3 single-block keyed compression ----
 inline uint32_t rotr(uint32_t x, int n) { return ((x >> n) | (x << (32 - n))); }
@@ -586,7 +587,30 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         crt_tile_max<8><<<((n/8)*ng+127)/128,128>>>(crmb.p,crtb.p,n,ng);
         ck(cudaGetLastError());
     };
-    crt_prep();
+    Buffer<uint8_t> sha7(a.size()),shb7(b.size());
+    Buffer<uint16_t> sha9(a.size()),shb9(b.size()),sha10(a.size()),shb10(b.size());
+    Buffer<SparseMeta> sma7(a.size()/32),smb7(b.size()/32),sma9(a.size()/32),smb9(b.size()/32),sma10(a.size()/32),smb10(b.size()/32);
+    auto crt2_prep=[&](){
+        crt2_encode<<<(int(a.size())+127)/128,128>>>(da.p,cra.p,cha.p,dpa.p,int(a.size()));
+        crt2_encode<<<(int(b.size())+127)/128,128>>>(db.p,crb.p,chb.p,dpb.p,int(b.size()));
+        ck(cudaGetLastError());
+    };
+    auto sparse7_prep=[&](){
+        sparse_encode<7><<<(int(a.size())+127)/128,128>>>(da.p,sha7.p,sha9.p,sma7.p,dpa.p,int(a.size()));
+        sparse_encode<7><<<(int(b.size())+127)/128,128>>>(db.p,shb7.p,shb9.p,smb7.p,dpb.p,int(b.size()));
+        ck(cudaGetLastError());
+    };
+    auto sparse9_prep=[&](){
+        sparse_encode<9><<<(int(a.size())+127)/128,128>>>(da.p,sha7.p,sha9.p,sma9.p,dpa.p,int(a.size()));
+        sparse_encode<9><<<(int(b.size())+127)/128,128>>>(db.p,shb7.p,shb9.p,smb9.p,dpb.p,int(b.size()));
+        ck(cudaGetLastError());
+    };
+    auto sparse10_prep=[&](){
+        sparse_encode<10><<<(int(a.size())+127)/128,128>>>(da.p,sha7.p,sha10.p,sma10.p,dpa.p,int(a.size()));
+        sparse_encode<10><<<(int(b.size())+127)/128,128>>>(db.p,shb7.p,shb10.p,smb10.p,dpb.p,int(b.size()));
+        ck(cudaGetLastError());
+    };
+    sparse7_prep();sparse9_prep();sparse10_prep();crt_prep();
     factor_prep();limb_prep();raw_launch();
     ck(cudaMemset(rawbad.p,0,4));
     int total=m*n*ng,step=std::max(1,total/32768),checks=(total-1)/step+1;
@@ -604,10 +628,12 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         "ASYM_INT8","ASYM_INT8_WARP","ASYM_INT8_8W","ASYM_INT8_OLD_REPLAY","ASYM_INT8_E2E",
         "FACT_HALF_SPLIT","FACT_HALF_AUTO","FACT_HALF_RELAX","FACT_HALF_8W","FACT_HALF_E2E","FACT_HALF_RELAX_E2E",
         "FACT_DP4A6","FACT_DP4A_AUTO","FACT_DP4A_256","FACT_DP4A_E2E",
-        "CRT6","CRT_ADAPT","CRT_ADAPT_8W","CRT_ADAPT_E2E","CRT_FP16_MOD2","CRT_FP16_MOD3","CRT_FP16_MOD3_E2E","CRT_NATIVE_FP8_MOD4","CRT_NATIVE_FP8_MOD4_E2E"};
+        "CRT6","CRT_ADAPT","CRT_ADAPT_8W","CRT_ADAPT_E2E","CRT_FP16_MOD2","CRT_FP16_MOD3","CRT_FP16_MOD3_E2E","CRT_NATIVE_FP8_MOD4","CRT_NATIVE_FP8_MOD4_E2E",
+        "CRT_FP16_MOD2_E2E","CRT_FP16_MOD2_8W","CRT_FP16_MOD2_2W","CRT_FP16_MOD2_LEAN_E2E",
+        "SPARSE_INT8_7","SPARSE_INT8_7_E2E","SPARSE_INT8_7_8W","SPARSE_FP16_9","SPARSE_FP16_9_E2E","SPARSE_FP16_10","SPARSE_FP16_10_E2E"};
     std::vector<uint32_t> got(ref.size());
     Timer timer;FastResult res;
-    for(int t=0;t<71;++t){
+    for(int t=0;t<82;++t){
         unsigned long long* check_ptr=nullptr;
         auto launch=[&](){
             switch(t){
@@ -682,6 +708,17 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
                 case 68:crt_prep();crt_kernel<4,3><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
                 case 69:crt_kernel<4,4><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
                 case 70:crt_prep();crt_kernel<4,4><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
+                case 71:crt_prep();crt_kernel<4,2><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
+                case 72:crt_kernel<8,2><<<((m/16)*(n/8)+7)/8,256>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
+                case 73:crt_kernel<2,2><<<((m/16)*(n/8)+1)/2,64>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
+                case 74:crt2_prep();crt_kernel<4,2><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,cra.p,crb.p,cha.p,chb.p,dpa.p,dpb.p,crta.p,crtb.p,out.p,m,n,k,check_ptr);break;
+                case 75:sparse_high_kernel<4,7><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,sha7.p,shb7.p,sha9.p,shb9.p,sma7.p,smb7.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 76:sparse7_prep();sparse_high_kernel<4,7><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,sha7.p,shb7.p,sha9.p,shb9.p,sma7.p,smb7.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 77:sparse_high_kernel<8,7><<<((m/16)*(n/8)+7)/8,256>>>(da.p,db.p,sha7.p,shb7.p,sha9.p,shb9.p,sma7.p,smb7.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 78:sparse_high_kernel<4,9><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,sha7.p,shb7.p,sha9.p,shb9.p,sma9.p,smb9.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 79:sparse9_prep();sparse_high_kernel<4,9><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,sha7.p,shb7.p,sha9.p,shb9.p,sma9.p,smb9.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 80:sparse_high_kernel<4,10><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,sha7.p,shb7.p,sha10.p,shb10.p,sma10.p,smb10.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
+                case 81:sparse10_prep();sparse_high_kernel<4,10><<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,sha7.p,shb7.p,sha10.p,shb10.p,sma10.p,smb10.p,dpa.p,dpb.p,out.p,m,n,k,check_ptr);break;
             }
             ck(cudaGetLastError());
         };
@@ -690,12 +727,12 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
         launch();ck(cudaDeviceSynchronize());ck(cudaMemcpy(got.data(),out.p,got.size()*4,cudaMemcpyDeviceToHost));
         if(t>=62){
             ck(cudaMemcpy(cr,crstats.p,sizeof(cr),cudaMemcpyDeviceToHost));check_ptr=nullptr;
-            std::printf("[CRT_RAW_GATE] device=%d shape=%s backend=%s checked=%llu mismatch=%llu max_est_error=%llu status=%s\n",dev,shape,names[t],cr[1],cr[0],cr[2],cr[0]?"FAIL":"PASS");
+            std::printf("[%s] device=%d shape=%s backend=%s checked=%llu mismatch=%llu max_est_error=%llu status=%s\n",t>=75?"SPARSE_RAW_GATE":"CRT_RAW_GATE",dev,shape,names[t],cr[1],cr[0],cr[2],cr[0]?"FAIL":"PASS");
         }
         size_t bad=compare(got,ref,names[t],dev,k,n);
         size_t tb=key&&want?tickets(got,*key,*want,m,n):0;
         bool exact=t>=2;
-        bool candidate=t==13||(t>=33&&t<=37&&t!=35)||t==44||t==45||(t>=52&&t<=57)||t>=66;
+        bool candidate=t==13||(t>=33&&t<=37&&t!=35)||t==44||t==45||(t>=52&&t<=57)||(t>=66&&t<=74)||t>=78;
         bool required=(exact&&!candidate)||(!exact&&major==12);
         if(candidate&&t>=33&&rbad)eligible[t]=false;
         if(bad||tb||cr[0]){eligible[t]=false;if(required)res.ok=false;}
@@ -713,10 +750,10 @@ static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,con
             std::printf("[FAST_TIMING] device=%d shape=%s backend=%s reps=%d min_ms=%.6f median_ms=%.6f max_ms=%.6f\n",dev,shape,names[t],reps,ts[0],ts[1],ts[2]);
             if(!exact&&(!bad||major==8))res.best_native=std::max(res.best_native,speed);
             // The unproven FP16 hardware candidate is reported but excluded from the exact performance gate.
-            if(exact&&!candidate&&(t<22||t==25||t==32||t==42||t==51||t==61||t==65)&&eligible[t]&&!bad&&!tb)res.best_exact=std::max(res.best_exact,speed);
-            if((t==34||t==37||t==45||t==56||t==57)&&eligible[t]&&!bad&&!tb&&!rbad)res.best_candidate_e2e=std::max(res.best_candidate_e2e,speed);
+            if(exact&&!candidate&&(t<22||t==25||t==32||t==42||t==51||t==61||t==65||t==76)&&eligible[t]&&!bad&&!tb)res.best_exact=std::max(res.best_exact,speed);
+            if((t==34||t==37||t==45||t==56||t==57||t==79||t==81)&&eligible[t]&&!bad&&!tb&&!rbad)res.best_candidate_e2e=std::max(res.best_candidate_e2e,speed);
             if(exact&&eligible[t]&&!bad&&!tb&&!candidate)res.best_kernel=std::max(res.best_kernel,speed);
-            if((t==68||t==70)&&eligible[t]&&!bad&&!tb&&!cr[0])res.best_crt_candidate=std::max(res.best_crt_candidate,speed);
+            if((t==68||t==70||t==71||t==74)&&eligible[t]&&!bad&&!tb&&!cr[0])res.best_crt_candidate=std::max(res.best_crt_candidate,speed);
         }
         std::printf("[FAST] device=%d shape=%s backend=%s M=%d N=%d K=%d match=%zu/%zu mismatch=%zu tickets_bad=%zu tickets_checked=%d TMAC_s=%.6f status=%s\n",
           dev,shape,names[t],m,n,k,got.size()-bad,got.size(),bad,tb,key&&want?80:0,speed,(bad||tb||cr[0])?(required?"FAIL":"DIAGNOSTIC_MISMATCH"):(candidate?"CANDIDATE_PASS":"PASS"));
@@ -739,7 +776,7 @@ int main(int argc,char** argv){
     constexpr int M=160,N=256,K=1024;
     auto a=read(dir+"/a.bin",M*K),b=read(dir+"/b.bin",N*K),key=read(dir+"/jkey.bin",32),want=read(dir+"/tickets.bin",80*32);
     for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8 input");
-    std::printf("[VERSION] alpha=0.10 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
+    std::printf("[VERSION] alpha=0.11 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
     const int ks[]={32,128,1024}; std::vector<uint32_t> ref[3];
     for(int z=0;z<3;++z){
         int k=ks[z];ref[z].resize(M*N);auto t=std::chrono::steady_clock::now();
@@ -828,14 +865,18 @@ int main(int argc,char** argv){
     crt_ok=crt_cpu_gate(sa,sb,sr,SM,SN,SK,"stress1024")&&crt_ok;
     crt_ok=crt_cpu_gate(ua,ub,ur,UM,UN,LK,"unique4096")&&crt_ok;
     crt_ok=crt_cpu_gate(ia,ib,ir,IM,IN,IK,"independent4096")&&crt_ok;
-    if(!limb_ok||raw_bad||long_bad||packed_bad||packed_long_bad||qc.bad||qs.bad||ql.bad||!adapt_ok||!factor_ok||!crt_ok)return 4;if(cpu_only)return 0;
+    bool sparse_ok=sparse_cpu_gate(a,b,ref[2],M,N,K,"fixture1024");
+    sparse_ok=sparse_cpu_gate(sa,sb,sr,SM,SN,SK,"stress1024")&&sparse_ok;
+    sparse_ok=sparse_cpu_gate(ua,ub,ur,UM,UN,LK,"unique4096")&&sparse_ok;
+    sparse_ok=sparse_cpu_gate(ia,ib,ir,IM,IN,IK,"independent4096")&&sparse_ok;
+    if(!limb_ok||raw_bad||long_bad||packed_bad||packed_long_bad||qc.bad||qs.bad||ql.bad||!adapt_ok||!factor_ok||!crt_ok||!sparse_ok)return 4;if(cpu_only)return 0;
     int count=0;ck(cudaGetDeviceCount(&count));int tested=0;bool fail=false;
     for(int dev=0;dev<count;++dev){
         cudaDeviceProp p{};ck(cudaGetDeviceProperties(&p,dev));
         if(!((p.major==8&&p.minor==9)||(p.major==12&&p.minor==0)))continue;
         ++tested;ck(cudaSetDevice(dev));
         std::printf("[DEVICE] ordinal=%d name=%s sm=%d%d multiprocessors=%d\n",dev,p.name,p.major,p.minor,p.multiProcessorCount);
-        bool eligible[71];std::fill(eligible,eligible+71,true);
+        bool eligible[82];std::fill(eligible,eligible+82,true);
         auto stress=fast_suite(dev,p.major,sa,sb,sr,nullptr,nullptr,SM,SN,SK,"stress1024",false,eligible);
         auto long_stress=fast_suite(dev,p.major,ua,ub,ur,nullptr,nullptr,UM,UN,LK,"unique4096",false,eligible);
         if(!stress.ok||!long_stress.ok)fail=true;
