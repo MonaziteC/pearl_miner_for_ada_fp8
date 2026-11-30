@@ -31,6 +31,9 @@ jobs:
           python3 experiments/v4bridge/prepare_official.py official
           cd official/zk-pow
           cargo run --locked --release --example ada_v4_bridge -- scan-generate ../../scan_job
+          touch ../../scan_job/empty-share-test.bin
+          cargo run --locked --release --example ada_v4_bridge -- scan-check-shares ../../scan_job ../../scan_job/empty-share-test.bin
+          rm ../../scan_job/empty-share-test.bin
           cp target/release/examples/ada_v4_bridge ../../v4-official-linux
       - uses: actions/upload-artifact@v4
         with:

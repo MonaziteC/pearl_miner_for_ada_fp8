@@ -89,13 +89,13 @@ __global__ void ada_scan22(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
     int tr=r0/16+wr,tc=c0/32+wc,r=16*tr,c=32*tc;
     int ng=k/32;
     if(cb>=nc)return;
-    if constexpr(FUSED){
+    if (FUSED){
         for(int i=threadIdx.x;i<256;i+=W*32)table[i]=lut[i];
         __syncthreads();
     }
     uint32_t prev[4][4]={};
     for(int s=0;s<ng;++s){
-        if constexpr(FUSED){
+        if (FUSED){
             // Vector loads + packed exponent bitplanes (V20 proven operation).
             int part=lane&7,sub=lane>>3;
             for(int row=warp*4+sub;row<ROWS;row+=W*4){
@@ -121,7 +121,7 @@ __global__ void ada_scan22(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                     mask|=__shfl_xor_sync(0xffffffffu,mask,1,8);
                     if(!part){if(p==4)meta[row].p.nz=mask;else meta[row].p.b[p]=mask;}
                 }
-                if constexpr(RAW)*reinterpret_cast<uint32_t*>(&src[row][4*part])=x;
+                if (RAW){*reinterpret_cast<uint32_t*>(&src[row][4*part])=x;}
             }
         }else{
             // Group-major slab encoding. Coalesced dword copy of the
@@ -137,10 +137,10 @@ __global__ void ada_scan22(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                 bool ar=row<AR;int idx=ar?r0+row:c0+row-AR;
                 meta[row]=(ar?am:bm)[size_t(s)*(ar?m:n)+idx];
             }
-            if constexpr(RAW)for(int i=threadIdx.x;i<ROWS*8;i+=W*32){
+            if (RAW){for(int i=threadIdx.x;i<ROWS*8;i+=W*32){
                 int row=i/8,part=i%8;bool ar=row<AR;int idx=ar?r0+row:c0+row-AR;
                 *reinterpret_cast<uint32_t*>(&src[row][4*part])=factor_load4((ar?a:b)+size_t(idx)*k+32*s+4*part);
-            }
+            }}
         }
         __syncthreads();
         int64_t raw[4][4]={};
@@ -154,7 +154,7 @@ __global__ void ada_scan22(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
 #pragma unroll
                 for(int q=0;q<4;++q){
                     int weight=toom_weight14<B>(p);
-                    if constexpr(MAD){int64_t v;asm("mad.wide.s32 %0,%1,%2,%3;":"=l"(v):"r"(d[q]),"r"(weight),"l"(raw[j][q]));raw[j][q]=v;}
+                    if (MAD){int64_t v;asm("mad.wide.s32 %0,%1,%2,%3;":"=l"(v):"r"(d[q]),"r"(weight),"l"(raw[j][q]));raw[j][q]=v;}
                     else raw[j][q]+=int64_t(d[q])*weight;
                 }
             }
@@ -164,9 +164,9 @@ __global__ void ada_scan22(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             int row=g+(q>=2?8:0),col=j*8+2*t+(q&1);
             const uint8_t* ar=a+size_t(r+row)*k+32*s;
             const uint8_t* br=b+size_t(c+col)*k+32*s;
-            if constexpr(RAW){ar=src[wr*16+row];br=src[AR+wc*32+col];}
+            if (RAW){ar=src[wr*16+row];br=src[AR+wc*32+col];}
             const Meta15& aa=meta[wr*16+row];const Meta15& bb=meta[AR+wc*32+col];
-            if constexpr(BOUNDS&&!FUSED)prev[j][q]=bounded15(ar,br,aa,bb,prev[j][q],raw[j][q]);
+            if (BOUNDS&&!FUSED)prev[j][q]=bounded15(ar,br,aa,bb,prev[j][q],raw[j][q]);
             else prev[j][q]=replay13(ar,br,aa.p,bb.p,prev[j][q],raw[j][q]);
         }
         __syncthreads();

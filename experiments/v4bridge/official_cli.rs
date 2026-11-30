@@ -338,6 +338,7 @@ fn main()->Result<()>{
         Some("local-run") if args.len()==5 => local23::run(Path::new(&args[2]),Path::new(&args[3]),Path::new(&args[4])),
         Some("scan-generate") if args.len()==3 => production::generate_scan(Path::new(&args[2])),
         Some("scan-verify") if args.len()==4 => production::check(Path::new(&args[2]),Path::new(&args[3])),
+        Some("scan-check-shares") if args.len()==4 => {production::check_live(Path::new(&args[2]),Path::new(&args[3]))?;Ok(())},
         Some("generate") if args.len()==4 => generate(Path::new(&args[2]),args[3].parse()?),
         Some("verify") if args.len()==4 => verify(Path::new(&args[2]),Path::new(&args[3])),
         _ => anyhow::bail!("usage: ada_v4_bridge generate DIR COUNT | verify DIR GPU_RESULTS")
