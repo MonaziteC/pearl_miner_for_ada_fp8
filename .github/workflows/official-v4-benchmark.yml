@@ -143,7 +143,7 @@ jobs:
         with:
           cuda: '12.8.1'
           method: 'network'
-          sub-packages: '["nvcc","cudart","cuobjdump"]'
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm"]'
       - uses: ilammy/msvc-dev-cmd@v1
         if: steps.engine.outputs.cache-hit != 'true'
         with:
@@ -281,27 +281,27 @@ jobs:
         run: |
           nvcc -cudart static build/probe.obj build/dispatch.obj build/29.obj build/30.obj build/31.obj build/32.obj build/base.obj build/f780.obj -o build/fp8-engine.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Generate actual SASS and resource inventory
-        if: steps.engine.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force build/diagnostics | Out-Null
-          cuobjdump --dump-sass build/fp8-engine.exe | Out-File -Encoding utf8 build/diagnostics/sass.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cuobjdump --dump-resource-usage build/fp8-engine.exe | Out-File -Encoding utf8 build/diagnostics/resources.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python experiments/fp8/sass_report32.py build/diagnostics
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: gpu-engine-v26
           path: build/fp8-engine.exe
           if-no-files-found: error
+      - name: Generate actual SASS and resource inventory
+        if: steps.engine.outputs.cache-hit != 'true'
+        id: sass32
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python experiments/v4bridge/dump-sass32.py build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Report diagnostic status
+        if: steps.engine.outputs.cache-hit != 'true' && steps.sass32.outcome == 'failure'
+        run: Write-Host "::warning::SASS collection incomplete; see diagnostics status and command log. The independent engine build succeeded."
       - uses: actions/upload-artifact@v4
         with:
           name: Pearl-V32-SASS-Resources
           path: build/diagnostics/
-          if-no-files-found: error
+          if-no-files-found: warn
   gpu-windows:
     needs: [oracle, verifier-windows, compile-gpu]
     runs-on: windows-2022
