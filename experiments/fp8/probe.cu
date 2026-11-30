@@ -426,6 +426,8 @@ template<int S> __global__ void subgroup_u32_kernel(const uint8_t* a,const uint8
     if(valid&&!lane)out[id]=(prev&0x7fffffffu)?prev:0u;
 }
 
+#include "fast_exact.cuh"
+
 // ---- BLAKE3 single-block keyed compression ----
 inline uint32_t rotr(uint32_t x, int n) { return ((x >> n) | (x << (32 - n))); }
 inline void G(uint32_t *s, int a, int b, int c, int d, uint32_t mx, uint32_t my) {
@@ -494,14 +496,89 @@ static size_t compare(const std::vector<uint32_t>& got,const std::vector<uint32_
         if(bad==0)std::printf("[FIRST_DIFF] device=%d backend=%s K=%d row=%zu col=%zu expected=%08x got=%08x\n",dev,name,k,i/n,i%n,ref[i],got[i]);++bad;
     }return bad;
 }
+
+// All 0.6 candidates are checked before timing; the FP16 integer-limb path
+// is a candidate rather than a proven hardware guarantee.
+struct FastResult { double best_exact=0,best_native=0; bool ok=true; };
+static FastResult fast_suite(int dev,int major,const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,
+    const std::vector<uint32_t>& ref,const std::vector<uint8_t>* key,const std::vector<uint8_t>* want,
+    int m,int n,int k,const char* shape,bool bench,bool* eligible){
+    auto lut=make_prod_lut();auto d9a=digits(a),d9b=digits(b),d6a=digits6(a),d6b=digits6(b),h_a=half512(a),h_b=half512(b);
+    Buffer<uint8_t> da(a.size()),db(b.size()),a9(d9a.size()),b9(d9b.size()),a6(d6a.size()),b6(d6b.size());
+    Buffer<uint16_t> dlut(lut.size()),ha(h_a.size()),hb(h_b.size());
+    Buffer<uint32_t> out(size_t(m)*n);
+    ck(cudaMemcpy(da.p,a.data(),a.size(),cudaMemcpyHostToDevice));
+    ck(cudaMemcpy(db.p,b.data(),b.size(),cudaMemcpyHostToDevice));
+    ck(cudaMemcpy(a9.p,d9a.data(),d9a.size(),cudaMemcpyHostToDevice));ck(cudaMemcpy(b9.p,d9b.data(),d9b.size(),cudaMemcpyHostToDevice));
+    ck(cudaMemcpy(a6.p,d6a.data(),d6a.size(),cudaMemcpyHostToDevice));ck(cudaMemcpy(b6.p,d6b.data(),d6b.size(),cudaMemcpyHostToDevice));
+    ck(cudaMemcpy(ha.p,h_a.data(),h_a.size()*2,cudaMemcpyHostToDevice));ck(cudaMemcpy(hb.p,h_b.data(),h_b.size()*2,cudaMemcpyHostToDevice));
+    ck(cudaMemcpy(dlut.p,lut.data(),lut.size()*2,cudaMemcpyHostToDevice));
+    const char* names[]={"NATIVE_FP8","NATIVE_TILED","SUBGROUP4_EXACT","SUBGROUP4_U32",
+        "FAST2_DIRECT","FAST4_DIRECT","FAST8_DIRECT","FAST4_LUT","FAST4_256","FAST4_TILE","FAST4_TILE_LUT",
+        "INT8_FAST9","INT8_FAST6","FP16_RADIX512"};
+    std::vector<uint32_t> got(ref.size());
+    Timer timer;FastResult res;
+    for(int t=0;t<14;++t){
+        auto launch=[&](){
+            switch(t){
+                case 0:native_kernel<<<(m/16)*(n/8),32>>>(da.p,db.p,out.p,m,n,k,k);break;
+                case 1:native_tiled_kernel<<<((m/32)*(n/16)+3)/4,128>>>(da.p,db.p,out.p,m,n,k,k);break;
+                case 2:subgroup_exact_kernel<4><<<(m*n*4+127)/128,128>>>(da.p,db.p,out.p,m,n,k,k);break;
+                case 3:subgroup_u32_kernel<4><<<(m*n*4+127)/128,128>>>(da.p,db.p,out.p,m,n,k,k);break;
+                case 4:fast_exact_kernel<2,128,false,false><<<(m*n*2+127)/128,128>>>(da.p,db.p,dlut.p,out.p,m,n,k,k);break;
+                case 5:fast_exact_kernel<4,128,false,false><<<(m*n*4+127)/128,128>>>(da.p,db.p,dlut.p,out.p,m,n,k,k);break;
+                case 6:fast_exact_kernel<8,128,false,false><<<(m*n*8+127)/128,128>>>(da.p,db.p,dlut.p,out.p,m,n,k,k);break;
+                case 7:fast_exact_kernel<4,128,true,false><<<(m*n*4+127)/128,128>>>(da.p,db.p,dlut.p,out.p,m,n,k,k);break;
+                case 8:fast_exact_kernel<4,256,false,false><<<(m*n*4+255)/256,256>>>(da.p,db.p,dlut.p,out.p,m,n,k,k);break;
+                case 9:fast_exact_kernel<4,128,false,true><<<((m+3)/4)*((n+7)/8),128,12*k>>>(da.p,db.p,dlut.p,out.p,m,n,k,k);break;
+                case 10:fast_exact_kernel<4,128,true,true><<<((m+3)/4)*((n+7)/8),128,12*k>>>(da.p,db.p,dlut.p,out.p,m,n,k,k);break;
+                case 11:int8_fast9_kernel<<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,a9.p,b9.p,out.p,m,n,k,k);break;
+                case 12:int8_fast6_kernel<<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,a6.p,b6.p,out.p,m,n,k,k);break;
+                case 13:half512_kernel<<<((m/16)*(n/8)+3)/4,128>>>(da.p,db.p,ha.p,hb.p,out.p,m,n,k,k);break;
+            }
+            ck(cudaGetLastError());
+        };
+        launch();ck(cudaDeviceSynchronize());ck(cudaMemcpy(got.data(),out.p,got.size()*4,cudaMemcpyDeviceToHost));
+        size_t bad=compare(got,ref,names[t],dev,k,n);
+        size_t tb=key&&want?tickets(got,*key,*want,m,n):0;
+        bool exact=t>=2;
+        bool required=(exact&&t!=13)||(!exact&&major==12);
+        if(bad||tb){eligible[t]=false;if(required)res.ok=false;}
+        double speed=0;
+        if(bench){
+            auto timed=[&](int reps){
+                ck(cudaEventRecord(timer.a));for(int i=0;i<reps;++i)launch();
+                ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));
+                float ms=0;ck(cudaEventElapsedTime(&ms,timer.a,timer.b));return ms/reps;
+            };
+            for(int i=0;i<4;++i)launch();ck(cudaDeviceSynchronize());
+            float cal=timed(4);int reps=std::max(4,std::min(1000,int(60.0f/std::max(cal,0.0001f))));
+            float ts[3]={timed(reps),timed(reps),timed(reps)};std::sort(ts,ts+3);
+            speed=double(m)*n*k/(double(ts[1])*1e9);
+            std::printf("[FAST_TIMING] device=%d shape=%s backend=%s reps=%d min_ms=%.6f median_ms=%.6f max_ms=%.6f\n",dev,shape,names[t],reps,ts[0],ts[1],ts[2]);
+            if(!exact&&(!bad||major==8))res.best_native=std::max(res.best_native,speed);
+            // The unproven FP16 hardware candidate is reported but excluded from the exact performance gate.
+            if(exact&&t!=13&&eligible[t]&&!bad&&!tb)res.best_exact=std::max(res.best_exact,speed);
+        }
+        std::printf("[FAST] device=%d shape=%s backend=%s M=%d N=%d K=%d match=%zu/%zu mismatch=%zu tickets_bad=%zu tickets_checked=%d TMAC_s=%.6f status=%s\n",
+          dev,shape,names[t],m,n,k,got.size()-bad,got.size(),bad,tb,key&&want?80:0,speed,(bad||tb)?(required?"FAIL":"DIAGNOSTIC_MISMATCH"):(t==13?"CANDIDATE_PASS":"PASS"));
+    }
+    if(bench&&res.best_native>0){
+        double ratio=res.best_exact/res.best_native;
+        std::printf("[TARGET] device=%d shape=%s exact_TMAC_s=%.6f native_TMAC_s=%.6f ratio=%.6f goal=0.50 status=%s\n",
+          dev,shape,res.best_exact,res.best_native,ratio,ratio>=0.5?"MET":"NOT_MET");
+    }
+    return res;
+}
+
 int main(int argc,char** argv){
  try{
-    bool cpu_only=false;std::string dir="testdata/fp8";
-    for(int i=1;i<argc;++i){std::string arg=argv[i];if(arg=="--cpu-only")cpu_only=true;else if(arg=="--fixture"&&i+1<argc)dir=argv[++i];else throw std::runtime_error("usage: fp8-probe [--cpu-only] [--fixture DIR]");}
+    bool cpu_only=false,legacy=false;std::string dir="testdata/fp8";
+    for(int i=1;i<argc;++i){std::string arg=argv[i];if(arg=="--cpu-only")cpu_only=true;else if(arg=="--legacy")legacy=true;else if(arg=="--fixture"&&i+1<argc)dir=argv[++i];else throw std::runtime_error("usage: fp8-probe [--cpu-only] [--legacy] [--fixture DIR]");}
     constexpr int M=160,N=256,K=1024;
     auto a=read(dir+"/a.bin",M*K),b=read(dir+"/b.bin",N*K),key=read(dir+"/jkey.bin",32),want=read(dir+"/tickets.bin",80*32);
     for(auto* v:{&a,&b})for(uint8_t x:*v)if((x&127)==127)throw std::runtime_error("nonfinite FP8 input");
-    std::printf("[VERSION] alpha=0.5 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
+    std::printf("[VERSION] alpha=0.6 scope=offline-only fixture=1dd75a52 M=%d N=%d K=%d\n",M,N,K);
     const int ks[]={32,128,1024}; std::vector<uint32_t> ref[3];
     for(int z=0;z<3;++z){
         int k=ks[z];ref[z].resize(M*N);auto t=std::chrono::steady_clock::now();
@@ -536,13 +613,53 @@ int main(int argc,char** argv){
     if(stress_bad)return 4;
     bool six_ok=check6_cpu(sa,sb,SM,SN,SK);
     std::printf("[GATE] CPU_RADIX64_SIX_RAW groups=%d %s\n",SM*SN*(SK/32),six_ok?"PASS":"FAIL");
-    if(!six_ok)return 4;if(cpu_only)return 0;
+    if(!six_ok)return 4;
+    bool limb_ok=check512();size_t raw_bad=0;
+    for(int z=0;z<3;++z)for(int r=0;r<M;++r)for(int c=0;c<N;++c)raw_bad+=fast_raw_cpu(a.data()+r*K,b.data()+c*K,ks[z])!=ref[z][r*N+c];
+    constexpr int LK=4096,UM=32,UN=64;
+    std::vector<uint8_t> ua(UM*LK),ub(UN*LK);
+    for(auto& x:ua)x=next();for(auto& x:ub)x=next();
+    // Full-range, independent, and intentionally extreme rows.
+    for(int i=0;i<LK;++i){ua[i]=0x7e;ub[i]=0x7e;ub[LK+i]=(i&1)?0xfe:0x7e;ua[LK+i]=0x01;}
+    std::vector<uint32_t> ur(UM*UN);
+    size_t long_bad=0;
+    for(int r=0;r<UM;++r)for(int c=0;c<UN;++c){
+        ur[r*UN+c]=dot(ua.data()+r*LK,ub.data()+c*LK,LK);
+        long_bad+=fast_raw_cpu(ua.data()+r*LK,ub.data()+c*LK,LK)!=ur[r*UN+c];
+    }
+    std::printf("[GATE] CPU_RADIX512_ALL_FINITE_PAIRS %s\n",limb_ok?"PASS":"FAIL");
+    std::printf("[GATE] CPU_FAST_RAW_FIXTURE match=%zu/%d %s\n",size_t(3*M*N)-raw_bad,3*M*N,raw_bad?"FAIL":"PASS");
+    std::printf("[GATE] CPU_FAST_RAW_UNIQUE_K4096 match=%zu/%d %s\n",ur.size()-long_bad,UM*UN,long_bad?"FAIL":"PASS");
+    if(!limb_ok||raw_bad||long_bad)return 4;if(cpu_only)return 0;
     int count=0;ck(cudaGetDeviceCount(&count));int tested=0;bool fail=false;
     for(int dev=0;dev<count;++dev){
         cudaDeviceProp p{};ck(cudaGetDeviceProperties(&p,dev));
         if(!((p.major==8&&p.minor==9)||(p.major==12&&p.minor==0)))continue;
         ++tested;ck(cudaSetDevice(dev));
         std::printf("[DEVICE] ordinal=%d name=%s sm=%d%d multiprocessors=%d\n",dev,p.name,p.major,p.minor,p.multiProcessorCount);
+        bool eligible[14];std::fill(eligible,eligible+14,true);
+        auto stress=fast_suite(dev,p.major,sa,sb,sr,nullptr,nullptr,SM,SN,SK,"stress1024",false,eligible);
+        auto long_stress=fast_suite(dev,p.major,ua,ub,ur,nullptr,nullptr,UM,UN,LK,"unique4096",false,eligible);
+        if(!stress.ok||!long_stress.ok)fail=true;
+        // Use compact prefix matrices, preserving row strides in all encodings.
+        for(int z=0;z<3;++z){
+            int k=ks[z];std::vector<uint8_t> pa(size_t(M)*k),pb(size_t(N)*k);
+            for(int r=0;r<M;++r)std::memcpy(pa.data()+size_t(r)*k,a.data()+size_t(r)*K,k);
+            for(int c=0;c<N;++c)std::memcpy(pb.data()+size_t(c)*k,b.data()+size_t(c)*K,k);
+            auto f=fast_suite(dev,p.major,pa,pb,ref[z],z==2?&key:nullptr,z==2?&want:nullptr,M,N,k,z==0?"fixture32":z==1?"fixture128":"fixture1024",true,eligible);
+            if(!f.ok)fail=true;
+        }
+        constexpr int FM=4*M,FN=4*N;
+        std::vector<uint8_t> fa(size_t(FM)*K),fb(size_t(FN)*K);
+        std::vector<uint32_t> fr(size_t(FM)*FN);
+        for(int r=0;r<FM;++r){
+            std::memcpy(fa.data()+size_t(r)*K,a.data()+size_t(r%M)*K,K);
+            for(int c=0;c<FN;++c)fr[size_t(r)*FN+c]=ref[2][(r%M)*N+c%N];
+        }
+        for(int c=0;c<FN;++c)std::memcpy(fb.data()+size_t(c)*K,b.data()+size_t(c%N)*K,K);
+        auto large_fast=fast_suite(dev,p.major,fa,fb,fr,nullptr,nullptr,FM,FN,K,"scale16x",true,eligible);
+        if(!large_fast.ok)fail=true;
+        if(!legacy)continue;
         Buffer<uint8_t> da(a.size()),db(b.size());Buffer<uint32_t> dc(M*N);
         ck(cudaMemcpy(da.p,a.data(),a.size(),cudaMemcpyHostToDevice));ck(cudaMemcpy(db.p,b.data(),b.size(),cudaMemcpyHostToDevice));
         std::vector<uint16_t> ha(a.size()),hb(b.size());

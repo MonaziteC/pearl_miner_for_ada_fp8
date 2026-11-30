@@ -41,7 +41,7 @@ jobs:
         run: |
           nvcc --version
           New-Item -ItemType Directory -Force dist | Out-Null
-          nvcc -O3 -std=c++17 -cudart static -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 experiments/fp8/probe.cu -o dist/fp8-probe.exe
+          nvcc -O3 --ptxas-options=-v -std=c++17 -cudart static -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 experiments/fp8/probe.cu -o dist/fp8-probe.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item testdata dist/testdata -Recurse
       - name: CPU gate against upstream tickets (no GPU required)
@@ -53,6 +53,6 @@ jobs:
           Pop-Location
       - uses: actions/upload-artifact@v4
         with:
-          name: fp8-probe-windows-alpha05
+          name: fp8-probe-windows-alpha06
           path: dist/
           if-no-files-found: error
