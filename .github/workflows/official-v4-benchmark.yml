@@ -1,4 +1,4 @@
-name: Pearl V4 local miner V23
+name: Pearl V4 local miner V24
 on:
   push:
     branches: [main]
@@ -92,7 +92,7 @@ jobs:
           Remove-Item dist/logs -Recurse -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V4-Local-Miner-0231-Windows-OneClick
+          name: Pearl-V4-Local-Miner-024-Windows-OneClick
           path: dist/
           if-no-files-found: error
   verifier-windows:

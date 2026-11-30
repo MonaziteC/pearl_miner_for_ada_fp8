@@ -82,3 +82,23 @@ pub fn ada_scan_share_bound(bits:u32,h:u32,w:u32,k:u32)->[u8;32]{
     let b=if t>U256::MAX/adj{U256::MAX}else{t*adj};
     let mut v=[0u8;32];b.to_little_endian(&mut v);v
 }
+
+pub fn ada_scan_full_inputs(header:&IncompleteBlockHeader,proof:&PlainProofV4,a:&[u8],b:&[u8])->Result<(Vec<u8>,Vec<u8>)>{
+    use crate::v4::api::noise::sample_noise;
+    let (_,pp)=proof.parse_proof(header)?;
+    let k=pp.common_dim() as usize;
+    let rank=pp.rank() as u16;
+    ensure!(a.len()%k==0&&b.len()%k==0&&!a.is_empty()&&!b.is_empty(),"bad full operand dimensions");
+    let ra:Vec<u32>=(0..(a.len()/k) as u32).collect();
+    let rb:Vec<u32>=(0..(b.len()/k) as u32).collect();
+    let noise=sample_noise(k,rank,pp.noise_seeds(header),&ra,&rb);
+    let quant=Fp8E4M3Quant::new(pp.common().device);
+    let build=|v:&[u8],n:&OperandNoise|->Result<Vec<u8>>{
+        let ints:Vec<i8>=v.iter().map(|&x|x as i8).collect();
+        let rows=ints.len()/k;
+        let scales=vec![0x3f80u16;ints.len()/BLOCK_SIZE];
+        let norms=exact_norms(&ints,&scales,rows,k,BLOCK_SIZE)?;
+        Ok(quant.noisy_quantize(&ints,&scales,n,&norms)?.noised_part)
+    };
+    Ok((build(a,&noise.a)?,build(b,&noise.b)?))
+}

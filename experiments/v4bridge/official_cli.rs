@@ -81,7 +81,7 @@ mod production {
     use zk_pow::v4::api::{
         prequant::BLOCK_SIZE,primitives::Sides,
         public_params::{CommonParams,HashId,JobParams,OperandParams,Quant},
-        verify::{ada_scan_keys,ada_scan_inputs,ada_scan_digest,ada_scan_share_bound},
+        verify::{ada_scan_keys,ada_scan_inputs,ada_scan_digest,ada_scan_share_bound,ada_scan_full_inputs},
     };
     pub const M:usize=1600;pub const N:usize=2560;pub const K:usize=4096;
     const H:usize=16;const W:usize=32;
@@ -124,17 +124,10 @@ mod production {
         fs::write(dir.join("sharebits.bin"),share_bits.to_le_bytes())?;
         fs::write(dir.join("raw-a.bin"),&a)?;fs::write(dir.join("raw-b.bin"),&b)?;
         let (first_a,first_b,key,bound)=ada_scan_inputs(&header,&proof(&t,0,0)?)?;
-        let mut qa=Vec::with_capacity(M*K);let mut qb=Vec::with_capacity(N*K);
-        for tr in 0..M/H{
-            let (x,y,kk,bb)=ada_scan_inputs(&header,&proof(&t,tr,0)?)?;
-            ensure!(y==first_b&&kk==key&&bb==bound,"shared commitment inconsistency A");
-            qa.extend_from_slice(&x);
-        }
-        for tc in 0..N/W{
-            let (x,y,kk,bb)=ada_scan_inputs(&header,&proof(&t,0,tc)?)?;
-            ensure!(x==first_a&&kk==key&&bb==bound,"shared commitment inconsistency B");
-            qb.extend_from_slice(&y);
-        }
+        let qnow=Instant::now();
+        let (qa,qb)=ada_scan_full_inputs(&header,&proof(&t,0,0)?,&a,&b)?;
+        ensure!(qa[..H*K]==first_a&&qb[..W*K]==first_b,"bulk quantization first tile mismatch");
+        println!("[POOL_PREP24] full_operand_quant_s={:.6} shared_noise_bases=1",qnow.elapsed().as_secs_f64());
         ensure!(qa.len()==M*K&&qb.len()==N*K,"quantized length");
         fs::write(dir.join("a.bin"),&qa)?;fs::write(dir.join("b.bin"),&qb)?;
         let mut params=Vec::new();params.extend_from_slice(b"PRLSCN01");
