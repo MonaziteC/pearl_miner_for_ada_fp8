@@ -65,7 +65,7 @@ jobs:
       - name: Compile Ada scanner and original native f780, CPU gate
         shell: pwsh
         run: |
-          nvcc -O3 -std=c++17 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o f780.obj
+          nvcc -O3 -std=c++20 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o f780.obj
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           nvcc -O3 -std=c++17 -DPEARL_SCAN21 -cudart static -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 experiments/fp8/probe.cu f780.obj -o dist/fp8-engine.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
