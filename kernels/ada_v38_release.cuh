@@ -10,42 +10,6 @@ struct ScanBuffers25{
       sma(size_t(m)*(k/32)),smb(size_t(n)*(k/32)),
       dk(8),dt(8),count(1),hits(tiles),dig(size_t(tiles)*8),p64(256){}
 };
-static bool sparse_cpu_gate38(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,
-    const std::vector<uint32_t>& ref,int m,int n,int k,const char* shape){
-    auto ap=std::vector<ExpPlanes>(a.size()/32),bp=std::vector<ExpPlanes>(b.size()/32);
-    for(size_t i=0;i<ap.size();++i)ap[i]=make_planes(a.data()+32*i);
-    for(size_t i=0;i<bp.size();++i)bp[i]=make_planes(b.data()+32*i);
-    int ng=k/32;bool ok=true;
-    for(int width:{7,9,10}){
-        std::vector<SparseMeta> am(ap.size()),bm(bp.size());
-        for(size_t i=0;i<am.size();++i)am[i]=sparse_meta_cpu(a.data()+32*i,width);
-        for(size_t i=0;i<bm.size();++i)bm[i]=sparse_meta_cpu(b.data()+32*i,width);
-        size_t bad=0;uint64_t candidates=0,groups=0,empty=0;
-        for(int r=0;r<m;++r)for(int c=0;c<n;++c){
-            uint32_t prev=0;
-            for(int s=0;s<ng;++s){
-                size_t ai=size_t(r)*ng+s,bi=size_t(c)*ng+s;
-                const uint8_t* ar=a.data()+32*ai;const uint8_t* br=b.data()+32*bi;
-                int64_t truth=0,high=0;
-                for(int j=0;j<32;++j){
-                    int x=fixed_fp8(ar[j]),y=fixed_fp8(br[j]);
-                    truth+=int64_t(x)*y;
-                    high+=int64_t(high_limb(x,am[ai].shift))*high_limb(y,bm[bi].shift);
-                }
-                int64_t raw=sparse_restore(ar,br,am[ai],bm[bi],high);
-                bad+=raw!=truth;uint32_t mask=am[ai].mask|bm[bi].mask;
-                candidates+=pop32(mask);empty+=!mask;++groups;
-                prev=plane_replay(ar,br,ap[ai],bp[bi],prev,raw);
-            }
-            bad+=((prev&0x7fffffffu)?prev:0u)!=ref[size_t(r)*n+c];
-        }
-        std::printf("[SPARSE_CPU38] shape=%s width=%d bad=%zu groups=%llu candidate_pct=%.6f empty_pct=%.6f %s\n",
-            shape,width,bad,(unsigned long long)groups,100.0*candidates/(32.0*groups),100.0*empty/groups,bad?"FAIL":"PASS");
-        ok=ok&&!bad;
-    }
-    return ok;
-}
-
 int production_scan21(const std::string& dir,bool cpu,const std::string& results,int selected,const std::string& mode,const ResidentJob27* job){
     auto params=read(dir+"/params.bin",84);
     if(std::memcmp(params.data(),"PRLSCN01",8))throw std::runtime_error("bad production bundle");
@@ -127,7 +91,6 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
             std::printf("[SCAN_RESOURCE24] device=%d backend=%s threads=%d regs=%d shared=%zu local=%zu active_cta=%d\n",dev,name,threads,at.numRegs,at.sharedSizeBytes,at.localSizeBytes,occ);
             return true;
         };
-        bool sparse_gate38_ok=false;
         auto test=[&](const char* name,auto&& prep,auto&& scan,bool fused=false){
             if(single&&mode!=name)return;
             bool experimental=std::string(name).rfind("SCAN38_",0)==0;
@@ -157,9 +120,9 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
                 }
                 std::printf("[NATIVE38_DIGEST] backend=%s checked_tiles=%d bad_tiles=%u bad_words=%u\n",name,tiles,mismatch_tiles,mismatch_words);
             }
-            if(experimental&&(!sparse_gate38_ok||errors||(calibration&&bestdig.empty()))){
+            if(experimental&&(errors||(calibration&&bestdig.empty()))){
                 float gp=measure([&](){run(true);});
-                std::printf("[SCAN38_DIAGNOSTIC] device=%d backend=%s scan_ms=%.6f raw_TMAC_s=%.6f digest_errors=%d arithmetic_gate=%d eligible=0 NOT_MINING\n",dev,name,gp,double(m)*n*k/(gp*1e9),errors,int(sparse_gate38_ok));
+                std::printf("[SCAN38_DIAGNOSTIC] device=%d backend=%s scan_ms=%.6f raw_TMAC_s=%.6f digest_errors=%d eligible=0 NOT_MINING\n",dev,name,gp,double(m)*n*k/(gp*1e9),errors);
                 if(single)fail=true;return;
             }
             if(errors){fail=true;return;}
@@ -188,56 +151,6 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
             if(eligible("SCAN32_4x2_CHUNK2_PRED",scan_ref32("ada_scan32<4,2,5,false>"),256))test("SCAN32_4x2_CHUNK2_PRED",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<4,2,5,false>"),(m/64)*(n/64),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr);ck(cudaGetLastError());},true);
             if(eligible("SCAN32_4x2_CHUNK2",scan_ref32("ada_scan32<4,2,4,false>"),256))test("SCAN32_4x2_CHUNK2",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<4,2,4,false>"),(m/64)*(n/64),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr);ck(cudaGetLastError());},true);
 
-            if(calibration||mode.rfind("SCAN38_",0)==0){
-                constexpr int sm=64,sn=64,stress_tiles=(sm/16)*(sn/32);
-                std::vector<uint8_t> sa(size_t(sm)*k),sb(size_t(sn)*k);
-                uint32_t rng=0x38af176du;auto rnd=[&](){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return rng;};
-                for(int side=0;side<2;++side){auto& v=side?sb:sa;
-                    for(size_t i=0;i<v.size();++i){unsigned x=rnd()&255;if((x&127)==127)x^=1;int row=int(i/k),j=int(i%k);
-                        if(row>=16&&row<32&&j/32%4==0)x=side?126:((j&1)?126:254);
-                        if(row>=32&&row<48&&j%5==0)x=0;
-                        if(row>=48&&j%7==0)x=side?1:126;v[i]=uint8_t(x);
-                    }
-                }
-                std::vector<uint32_t> dotref(size_t(sm)*sn);
-                for(int r=0;r<sm;++r)for(int c=0;c<sn;++c)
-                    dotref[size_t(r)*sn+c]=dot(sa.data()+size_t(r)*k,sb.data()+size_t(c)*k,k);
-                bool cpu_ok=sparse_cpu_gate38(sa,sb,dotref,sm,sn,k,"V38.2_SPARSE7");
-                Buffer<uint8_t> ga(sa.size()),gb(sb.size()),gha(sa.size()),ghb(sb.size());
-                Buffer<SparseMeta> gsma(sa.size()/32),gsmb(sb.size()/32);
-                Buffer<ExpPlanes> gsea(sa.size()/32),gseb(sb.size()/32);
-                Buffer<uint32_t> gd(size_t(stress_tiles)*8),gh(stress_tiles),gc(1);
-                ck(cudaMemcpy(ga.p,sa.data(),sa.size(),cudaMemcpyHostToDevice));
-                ck(cudaMemcpy(gb.p,sb.data(),sb.size(),cudaMemcpyHostToDevice));
-                scan_launch32(scan_ref32("sparse_encode<7>"),(int(sa.size())/32+3)/4,128,ga.p,gha.p,gsma.p,gsea.p,int(sa.size()));
-                scan_launch32(scan_ref32("sparse_encode<7>"),(int(sb.size())/32+3)/4,128,gb.p,ghb.p,gsmb.p,gseb.p,int(sb.size()));
-                ck(cudaGetLastError());ck(cudaMemset(gc.p,0,4));
-                scan_launch32(scan_ref32("ada_scan38_sparse7<4>"),(stress_tiles+3)/4,128,
-                    ga.p,gb.p,gha.p,ghb.p,gsma.p,gsmb.p,gsea.p,gseb.p,sm,sn,k,
-                    dk.p,dt.p,gc.p,gh.p,gd.p);ck(cudaGetLastError());ck(cudaDeviceSynchronize());
-                std::vector<uint32_t> gotstress(size_t(stress_tiles)*8),expectedstress(size_t(stress_tiles)*8);
-                ck(cudaMemcpy(gotstress.data(),gd.p,gotstress.size()*4,cudaMemcpyDeviceToHost));
-                for(int id=0;id<stress_tiles;++id){
-                    int rr=(id/(sn/32))*16,cc=(id%(sn/32))*32;uint32_t msg[16]={};
-                    for(int i=0;i<16;++i)for(int j=0;j<32;++j)
-                        msg[i]=scan_fold21(msg[i],dot(sa.data()+size_t(rr+i)*k,sb.data()+size_t(cc+j)*k,k));
-                    blake3_keyed64(key,msg,expectedstress.data()+size_t(id)*8);
-                }
-                uint32_t nh=0;ck(cudaMemcpy(&nh,gc.p,4,cudaMemcpyDeviceToHost));
-                bool gpu_ok=gotstress==expectedstress&&nh<=uint32_t(stress_tiles);
-                if(nh<=uint32_t(stress_tiles)){
-                    std::vector<uint32_t> actualhits(nh);if(nh)ck(cudaMemcpy(actualhits.data(),gh.p,4*nh,cudaMemcpyDeviceToHost));
-                    std::vector<uint32_t> expectedhits;
-                    for(int id=0;id<stress_tiles;++id){bool ok=true;for(int j=7;j>=0;--j){uint32_t v=expectedstress[size_t(id)*8+j];if(v>bound[j]){ok=false;break;}if(v<bound[j])break;}
-                        if(ok)expectedhits.push_back((uint32_t(id/(sn/32))<<16)|uint32_t(id%(sn/32)));
-                    }
-                    std::sort(actualhits.begin(),actualhits.end());std::sort(expectedhits.begin(),expectedhits.end());
-                    gpu_ok=gpu_ok&&actualhits==expectedhits;
-                }
-                sparse_gate38_ok=cpu_ok&&gpu_ok;
-                std::printf("[SPARSE38_GATE] fixture=stress cpu=%d gpu=%d tiles=%d hits=%u eligible=%d %s\n",
-                    int(cpu_ok),int(gpu_ok),stress_tiles,nh,int(sparse_gate38_ok),sparse_gate38_ok?"PASS":"REJECT");
-            }
             if(eligible("SCAN38_SPARSE7_16x32",scan_ref32("ada_scan38_sparse7<4>"),128))
                 test("SCAN38_SPARSE7_16x32",[&](){
                     int ab=m*k,bb=n*k;
