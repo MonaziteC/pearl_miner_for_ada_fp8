@@ -262,6 +262,18 @@ jobs:
           cl /nologo /O2 /MT /EHsc /std:c++17 /DUNICODE /D_UNICODE experiments/v4bridge/launcher.cpp /Fe:dist/Pearl-V4-Test.exe /link comdlg32.lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item dist/v4-official-linux -ErrorAction SilentlyContinue
+          # Full proof fixture remains in the independent Oracle artifact.
+          # Local-run generates fresh jobs; CPU self-test/NCU need only quantized inputs.
+          $kept = @("a.bin","b.bin","params.bin","samples.bin")
+          foreach ($file in (Get-ChildItem dist/scan_job -File)) {
+            if ($file.Name -notin $kept) {
+              Write-Host ('[SIZE38_OMIT_OFFLINE_PROOF] {0} {1}' -f $file.Length,$file.Name)
+              Remove-Item $file.FullName
+            }
+          }
+          foreach ($name in $kept) {
+            if (!(Test-Path (Join-Path dist/scan_job $name))) { throw "missing scan fixture: $name" }
+          }
           Get-ChildItem dist -Recurse -File | Sort-Object Length -Descending | ForEach-Object { Write-Host ('[SIZE38] {0} {1}' -f $_.Length,$_.FullName) }
           Copy-Item experiments/v4bridge/LOCAL23.md dist/README.txt
           Copy-Item experiments/v4bridge/profile-v38.ps1 dist/profile-v38.ps1
