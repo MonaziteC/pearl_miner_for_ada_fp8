@@ -1,4 +1,4 @@
-name: Pearl V4 local miner V36
+name: Pearl V4 local miner V37
 on:
   push:
     branches: [main]
@@ -81,7 +81,7 @@ jobs:
           path: |
             build/fp8-engine.exe
             build/diagnostics
-          key: prl-engine-v36-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('experiments/fp8/**','experiments/v4bridge/*.cuh','kernels/**','.github/workflows/official-v4-benchmark.yml') }}
+          key: prl-engine-v37-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('experiments/fp8/**','experiments/v4bridge/*.cuh','kernels/**','.github/workflows/official-v4-benchmark.yml') }}
       - name: Restore exact original native object
         id: native
         if: steps.engine.outputs.cache-hit != 'true'
@@ -145,6 +145,13 @@ jobs:
         with:
           path: build/36.obj
           key: prl-scan36-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-36-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/ada_v36_correct.cuh','kernels/scan_3636.cu') }}
+      - name: Restore 37 CUDA object
+        id: obj_37
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: build/37.obj
+          key: prl-scan37-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-37-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/ada_v37_mersenne.cuh','kernels/scan_3737.cu') }}
       - name: Restore base CUDA object
         id: obj_base
         if: steps.engine.outputs.cache-hit != 'true'
@@ -321,15 +328,31 @@ jobs:
         with:
           path: build/36.obj
           key: ${{ steps.obj_36.outputs.cache-primary-key }}
+      - name: Build 37 if cache miss
+        if: steps.engine.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          if (!(Test-Path build/37.obj)) {
+            Write-Host "[BUILD37] COMPILE 37"
+            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_3737.cu -o build/37.obj
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else { Write-Host "[BUILD37] HIT 37" }
+      - name: Save successful 37 object
+        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_37.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/37.obj
+          key: ${{ steps.obj_37.outputs.cache-primary-key }}
       - name: Link independently compiled CUDA objects
         if: steps.engine.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          nvcc -cudart static build/probe.obj build/dispatch.obj build/29.obj build/30.obj build/31.obj build/32.obj build/35.obj build/36.obj build/base.obj build/f780.obj -o build/fp8-engine.exe
+          nvcc -cudart static build/probe.obj build/dispatch.obj build/29.obj build/30.obj build/31.obj build/32.obj build/35.obj build/36.obj build/37.obj build/base.obj build/f780.obj -o build/fp8-engine.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: gpu-engine-v36
+          name: gpu-engine-v37
           path: build/fp8-engine.exe
           if-no-files-found: error
       - name: Generate actual SASS and resource inventory
@@ -345,7 +368,7 @@ jobs:
         run: Write-Host "::warning::SASS collection incomplete; see diagnostics status and command log. The independent engine build succeeded."
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V36-SASS-Resources
+          name: Pearl-V37-SASS-Resources
           path: build/diagnostics/
           if-no-files-found: warn
   gpu-windows:
@@ -364,7 +387,7 @@ jobs:
           path: dist
       - uses: actions/download-artifact@v4
         with:
-          name: gpu-engine-v36
+          name: gpu-engine-v37
           path: dist
       - uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -378,7 +401,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item dist/v4-official-linux -ErrorAction SilentlyContinue
           Copy-Item experiments/v4bridge/LOCAL23.md dist/README.txt
-          Copy-Item experiments/v4bridge/profile-v36.ps1 dist/profile-v36.ps1
+          Copy-Item experiments/v4bridge/profile-v37.ps1 dist/profile-v37.ps1
       - name: Smoke-test packaged double-click launcher
         shell: pwsh
         run: |
@@ -392,7 +415,7 @@ jobs:
           Remove-Item dist/logs -Recurse -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V4-Local-Miner-036-Windows-OneClick
+          name: Pearl-V4-Local-Miner-037-Windows-OneClick
           path: dist/
           if-no-files-found: error
   verifier-windows:
