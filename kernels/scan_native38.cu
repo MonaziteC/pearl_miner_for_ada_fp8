@@ -146,7 +146,7 @@ template<int R,int C,int MODE> __global__ void ada_scan39_grid(
     __shared__ int rowsum[MODE==1?ROWS:1];
     __shared__ uint32_t table[256];
     int lane=threadIdx.x&31,warp=threadIdx.x/32,g=lane>>2,t=lane&3;
-    int nr=m/AR,rb=blockIdx.x%nr,cb=blockIdx.x/nr;
+    int nr=(m+AR-1)/AR,rb=blockIdx.x%nr,cb=blockIdx.x/nr;
     int r0=rb*AR,c0=cb*BR,wr=warp/C,wc=warp%C,ng=k/32;
     if(cb>=n/BR)return;
     for(int i=threadIdx.x;i<256;i+=W*32){
@@ -158,7 +158,7 @@ template<int R,int C,int MODE> __global__ void ada_scan39_grid(
         int part=lane&7,sub=lane>>3;
         for(int row=warp*4+sub;row<ROWS;row+=W*4){
             bool ar=row<AR;int idx=ar?r0+row:c0+row-AR;
-            uint32_t x=factor_load4((ar?a:b)+size_t(idx)*k+s*32+4*part);
+            uint32_t x=(!ar||idx<m)?factor_load4((ar?a:b)+size_t(idx)*k+s*32+4*part):0u;
             *reinterpret_cast<uint32_t*>(&src[row][4*part])=x;
             uint32_t v[4];
 #pragma unroll
@@ -207,7 +207,7 @@ template<int R,int C,int MODE> __global__ void ada_scan39_grid(
         }
         __syncthreads();
     }
-    finish30(prev,r0/16+wr,c0/32+wc,n,m,key,bound,count,hits,digests);
+    if(r0+wr*16<m)finish30(prev,r0/16+wr,c0/32+wc,n,m,key,bound,count,hits,digests);
 }
 const void* scan_lookup_38(const char* name){
     if(!std::strcmp(name,"ada_scan39_grid<4,2,0>"))return reinterpret_cast<const void*>(ada_scan39_grid<4,2,0>);
