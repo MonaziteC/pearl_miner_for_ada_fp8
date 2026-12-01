@@ -10,6 +10,42 @@ struct ScanBuffers25{
       sma(size_t(m)*(k/32)),smb(size_t(n)*(k/32)),
       dk(8),dt(8),count(1),hits(tiles),dig(size_t(tiles)*8),p64(256){}
 };
+static bool sparse_cpu_gate38(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,
+    const std::vector<uint32_t>& ref,int m,int n,int k,const char* shape){
+    auto ap=std::vector<ExpPlanes>(a.size()/32),bp=std::vector<ExpPlanes>(b.size()/32);
+    for(size_t i=0;i<ap.size();++i)ap[i]=make_planes(a.data()+32*i);
+    for(size_t i=0;i<bp.size();++i)bp[i]=make_planes(b.data()+32*i);
+    int ng=k/32;bool ok=true;
+    for(int width:{7,9,10}){
+        std::vector<SparseMeta> am(ap.size()),bm(bp.size());
+        for(size_t i=0;i<am.size();++i)am[i]=sparse_meta_cpu(a.data()+32*i,width);
+        for(size_t i=0;i<bm.size();++i)bm[i]=sparse_meta_cpu(b.data()+32*i,width);
+        size_t bad=0;uint64_t candidates=0,groups=0,empty=0;
+        for(int r=0;r<m;++r)for(int c=0;c<n;++c){
+            uint32_t prev=0;
+            for(int s=0;s<ng;++s){
+                size_t ai=size_t(r)*ng+s,bi=size_t(c)*ng+s;
+                const uint8_t* ar=a.data()+32*ai;const uint8_t* br=b.data()+32*bi;
+                int64_t truth=0,high=0;
+                for(int j=0;j<32;++j){
+                    int x=fixed_fp8(ar[j]),y=fixed_fp8(br[j]);
+                    truth+=int64_t(x)*y;
+                    high+=int64_t(high_limb(x,am[ai].shift))*high_limb(y,bm[bi].shift);
+                }
+                int64_t raw=sparse_restore(ar,br,am[ai],bm[bi],high);
+                bad+=raw!=truth;uint32_t mask=am[ai].mask|bm[bi].mask;
+                candidates+=pop32(mask);empty+=!mask;++groups;
+                prev=plane_replay(ar,br,ap[ai],bp[bi],prev,raw);
+            }
+            bad+=((prev&0x7fffffffu)?prev:0u)!=ref[size_t(r)*n+c];
+        }
+        std::printf("[SPARSE_CPU38] shape=%s width=%d bad=%zu groups=%llu candidate_pct=%.6f empty_pct=%.6f %s\n",
+            shape,width,bad,(unsigned long long)groups,100.0*candidates/(32.0*groups),100.0*empty/groups,bad?"FAIL":"PASS");
+        ok=ok&&!bad;
+    }
+    return ok;
+}
+
 int production_scan21(const std::string& dir,bool cpu,const std::string& results,int selected,const std::string& mode,const ResidentJob27* job){
     auto params=read(dir+"/params.bin",84);
     if(std::memcmp(params.data(),"PRLSCN01",8))throw std::runtime_error("bad production bundle");
@@ -166,7 +202,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
                 std::vector<uint32_t> dotref(size_t(sm)*sn);
                 for(int r=0;r<sm;++r)for(int c=0;c<sn;++c)
                     dotref[size_t(r)*sn+c]=dot(sa.data()+size_t(r)*k,sb.data()+size_t(c)*k,k);
-                bool cpu_ok=sparse_cpu_gate(sa,sb,dotref,sm,sn,k,"V38.2_SPARSE7");
+                bool cpu_ok=sparse_cpu_gate38(sa,sb,dotref,sm,sn,k,"V38.2_SPARSE7");
                 Buffer<uint8_t> ga(sa.size()),gb(sb.size()),gha(sa.size()),ghb(sb.size());
                 Buffer<SparseMeta> gsma(sa.size()/32),gsmb(sb.size()/32);
                 Buffer<ExpPlanes> gsea(sa.size()/32),gseb(sb.size()/32);
