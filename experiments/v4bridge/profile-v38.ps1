@@ -1,7 +1,7 @@
 param(
     [int]$Device = 0,
     [string]$Ncu = "ncu.exe",
-    [string[]]$Modes = @("SCAN32_4x2_CHUNK2_PRED","SCAN32_4x2_CHUNK2","SCAN38_CRT3_64x64","SCAN38_CRT3_64x128")
+    [string[]]$Modes = @("SCAN32_4x2_CHUNK2_PRED","SCAN32_4x2_CHUNK2","SCAN38_SPARSE7_16x32")
 )
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Force $out | Out-Null
 foreach ($mode in $Modes) {
     $dir = Join-Path $out $mode
     New-Item -ItemType Directory -Force $dir | Out-Null
-    $kernel = if ($mode.StartsWith("SCAN38_")) { "ada_scan38_crt3" } elseif ($mode.StartsWith("SCAN32_")) { "ada_scan32" } else { throw "Unsupported V38 mode $mode" }
+    $kernel = if ($mode.StartsWith("SCAN38_")) { "ada_scan38_sparse7" } elseif ($mode.StartsWith("SCAN32_")) { "ada_scan32" } else { throw "Unsupported V38 mode $mode" }
     Write-Host "[NCU38] $mode -- static fixture; profiling is not mining throughput"
     & $Ncu --kernel-name-base demangled --kernel-name "regex:$kernel" --launch-count 1 --section InstructionStats --section SchedulerStats --section WarpStateStats --section Occupancy --section SourceCounters --force-overwrite --export (Join-Path $dir "profile") .\fp8-engine.exe --scan-worker scan_job $dir $Device $mode
     if ($LASTEXITCODE -ne 0) {
