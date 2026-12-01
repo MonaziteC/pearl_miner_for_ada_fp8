@@ -1,4 +1,4 @@
-name: Pearl V4 local miner V38
+name: Pearl V4 local miner V39
 on:
   push:
     branches: [main]
@@ -230,7 +230,7 @@ jobs:
         run: Write-Host "::warning::SASS collection incomplete; see diagnostics status and command log. The independent engine build succeeded."
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V38-SASS-Resources
+          name: Pearl-V39-SASS-Resources
           path: build/diagnostics/
           if-no-files-found: warn
   gpu-windows:
@@ -290,7 +290,7 @@ jobs:
           Remove-Item dist/logs -Recurse -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V4-Local-Miner-0382-Windows-OneClick
+          name: Pearl-V4-Local-Miner-039-Windows-OneClick
           path: dist/
           if-no-files-found: error
   verifier-windows:
