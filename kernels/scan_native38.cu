@@ -214,5 +214,7 @@ const void* scan_lookup_38(const char* name){
     if(!std::strcmp(name,"ada_scan39_grid<4,2,1>"))return reinterpret_cast<const void*>(ada_scan39_grid<4,2,1>);
     if(!std::strcmp(name,"ada_scan39_grid<4,2,2>"))return reinterpret_cast<const void*>(ada_scan39_grid<4,2,2>);
     if(!std::strcmp(name,"ada_scan39_grid<4,1,0>"))return reinterpret_cast<const void*>(ada_scan39_grid<4,1,0>);
+    // V40: same exact native FP8 arithmetic, alternate 32x128 CTA tile.
+    if(!std::strcmp(name,"ada_scan39_grid<2,4,0>"))return reinterpret_cast<const void*>(ada_scan39_grid<2,4,0>);
     return nullptr;
 }
