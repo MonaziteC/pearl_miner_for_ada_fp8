@@ -136,7 +136,7 @@ static int execute(bool selftest){
     Log log(logfile);
     bool ok=false;
     try{
-        log.line("Pearl V4 Local Miner 0.39 - native FP8 coarse-grid correction");
+        log.line("Pearl V4 Local Miner 0.40 - Ada native FP8 tile-reuse candidate");
         log.line("[RUN] "+std::string(stamp));
         log.line("[LOG] "+logfile.generic_string());
         if(!fs::is_regular_file("fp8-engine.exe")||!fs::is_regular_file("v4-official.exe")||
