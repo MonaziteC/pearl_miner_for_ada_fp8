@@ -61,7 +61,8 @@ template<int R,int C,int MI,int NJ,bool ASYNC> __global__ void ada_scan38(
 // chained path reproduces native mining. Compare every sampled output/group.
 __global__ void native38_gate(const uint8_t* a,const uint8_t* b,int m,int n,int k,unsigned long long* stats){
     int lane=threadIdx.x&31,g=lane>>2,t=lane&3;
-    int r=(blockIdx.x*37u%(m/16))*16,c=(blockIdx.x*53u%(n/8))*8;
+    unsigned nr=m/16,nc=n/8;
+    int r=((blockIdx.x%nr)*37u%nr)*16,c=((blockIdx.x+blockIdx.x/nr)*53u%nc)*8;
     uint32_t ref[4]={};float chain[4]={};unsigned long long groups=0,stepbad=0,chainbad=0,finalbad=0,maxulp=0;
     for(int s=0;s<k/32;++s){
         const uint8_t* ap=a+size_t(r+g)*k+32*s+4*t;

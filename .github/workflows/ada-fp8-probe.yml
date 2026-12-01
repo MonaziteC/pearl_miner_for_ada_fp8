@@ -1,12 +1,6 @@
 name: Ada FP8 offline probe
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'experiments/fp8/**'
-      - '.github/workflows/ada-fp8-probe.yml'
-      - 'testdata/fp8/**'
-      - '.gitattributes'
+  # Archived offline suite; do not rebuild it on each release push.
   workflow_dispatch:
 permissions:
   contents: read

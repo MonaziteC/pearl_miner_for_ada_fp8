@@ -108,7 +108,15 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
             if(!bestdig.empty()&&got!=bestdig)++errors;
             if(!cross.empty()&&got!=cross)++errors;
             std::printf("[SCAN_GATE] device=%d backend=%s digest_samples=%d deferred_samples=%d all_tiles=%d hits=%u mismatch=%d %s\n",dev,name,deferred?0:ns,deferred?ns:0,tiles,c,errors,errors?"FAIL":"PASS");
-            if(experimental&&(!native_gate38_ok||errors)){
+            if(experimental&&!bestdig.empty()){
+                unsigned mismatch_tiles=0,mismatch_words=0;
+                for(int id=0;id<tiles;++id){
+                    unsigned badwords=0;for(int j=0;j<8;++j)badwords+=got[size_t(id)*8+j]!=bestdig[size_t(id)*8+j];
+                    mismatch_tiles+=badwords!=0;mismatch_words+=badwords;
+                }
+                std::printf("[NATIVE38_DIGEST] backend=%s checked_tiles=%d bad_tiles=%u bad_words=%u\n",name,tiles,mismatch_tiles,mismatch_words);
+            }
+            if(experimental&&(!native_gate38_ok||errors||(calibration&&bestdig.empty()))){
                 float gp=measure([&](){run(true);});
                 std::printf("[NATIVE38_DIAGNOSTIC] device=%d backend=%s scan_ms=%.6f raw_TMAC_s=%.6f digest_errors=%d arithmetic_gate=%d eligible=0 NOT_MINING\n",dev,name,gp,double(m)*n*k/(gp*1e9),errors,int(native_gate38_ok));
                 if(single)fail=true;return;

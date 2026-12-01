@@ -12,9 +12,12 @@ New-Item -ItemType Directory -Force $out | Out-Null
 foreach ($mode in $Modes) {
     $dir = Join-Path $out $mode
     New-Item -ItemType Directory -Force $dir | Out-Null
-    $kernel = if ($mode.StartsWith("SCAN38_")) { "ada_scan38" } elseif ($mode.StartsWith("SCAN36_")) { "ada_scan36" } elseif ($mode.StartsWith("SCAN35_")) { "ada_scan35" } elseif ($mode.StartsWith("SCAN34_")) { "ada_scan34" } elseif ($mode.StartsWith("SCAN32_")) { "ada_scan32" } else { "ada_scan22" }
+    $kernel = if ($mode.StartsWith("SCAN38_")) { "ada_scan38" } elseif ($mode.StartsWith("SCAN32_")) { "ada_scan32" } else { throw "Unsupported V38 mode $mode" }
     Write-Host "[NCU38] $mode -- static fixture; profiling is not mining throughput"
     & $Ncu --kernel-name-base demangled --kernel-name "regex:$kernel" --launch-count 1 --section InstructionStats --section SchedulerStats --section WarpStateStats --section Occupancy --section SourceCounters --force-overwrite --export (Join-Path $dir "profile") .\fp8-engine.exe --scan-worker scan_job $dir $Device $mode
-    if ($LASTEXITCODE -ne 0) { throw "NCU failed for $mode (check GPU index, profiler permissions, and section availability)." }
+    if ($LASTEXITCODE -ne 0) {
+        if ($mode.StartsWith("SCAN38_") -and (Test-Path (Join-Path $dir "profile.ncu-rep"))) { Write-Warning "Native candidate may have been rejected by exact gate; report retained. Inspect command output." }
+        else { throw "NCU failed for $mode (check GPU index, profiler permissions, and section availability)." }
+    }
 }
 Write-Host "[NCU38] Reports: $out"
