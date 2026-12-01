@@ -1,4 +1,4 @@
-name: Pearl V4 local miner V37
+name: Pearl V4 local miner V38
 on:
   push:
     branches: [main]
@@ -81,7 +81,7 @@ jobs:
           path: |
             build/fp8-engine.exe
             build/diagnostics
-          key: prl-engine-v37-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('experiments/fp8/**','experiments/v4bridge/*.cuh','kernels/**','.github/workflows/official-v4-benchmark.yml') }}
+          key: prl-engine-v38-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('experiments/fp8/**','experiments/v4bridge/*.cuh','kernels/**','.github/workflows/official-v4-benchmark.yml') }}
       - name: Restore exact original native object
         id: native
         if: steps.engine.outputs.cache-hit != 'true'
@@ -89,76 +89,34 @@ jobs:
         with:
           path: build/f780.obj
           key: prl-f780-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('kernels/f780.cu') }}
-      - name: Restore probe CUDA object
-        id: obj_probe
+      - name: Restore driver38 object
+        id: obj_driver38
         if: steps.engine.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
-          path: build/probe.obj
-          key: prl-scan32-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-probe-${{ hashFiles('experiments/fp8/*.cu','experiments/fp8/*.cuh','experiments/v4bridge/gpu_replay.cuh','kernels/scan_runtime.cuh','kernels/scan_host_api.cuh') }}
-      - name: Restore dispatch CUDA object
-        id: obj_dispatch
+          path: build/driver38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-driver38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_driver38.cu','kernels/scan_runtime.cuh','kernels/scan_host_api.cuh') }}
+      - name: Restore fallback38 object
+        id: obj_fallback38
         if: steps.engine.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
-          path: build/dispatch.obj
-          key: prl-scan32-obj-v2-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-dispatch-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_runtime.cuh','kernels/scan_host_api.cuh','kernels/scan_abi.cuh','kernels/ada_v4_scan.cuh','kernels/scan_dispatch32.cu') }}
-      - name: Restore 29 CUDA object
-        id: obj_29
+          path: build/fallback38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-fallback38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_fallback38.cu','kernels/ada_v32_warp.cuh','kernels/scan_abi.cuh') }}
+      - name: Restore native38 object
+        id: obj_native38
         if: steps.engine.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
-          path: build/29.obj
-          key: prl-scan32-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-29-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_abi.cuh','kernels/ada_v29_sparse.cuh','kernels/scan_2932.cu') }}
-      - name: Restore 30 CUDA object
-        id: obj_30
+          path: build/native38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-native38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_native38.cu') }}
+      - name: Restore dispatch38 object
+        id: obj_dispatch38
         if: steps.engine.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
-          path: build/30.obj
-          key: prl-scan32-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-30-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_abi.cuh','kernels/ada_v30_hybrid.cuh','kernels/scan_3032.cu') }}
-      - name: Restore 31 CUDA object
-        id: obj_31
-        if: steps.engine.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: build/31.obj
-          key: prl-scan32-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-31-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_abi.cuh','kernels/ada_v31_replay.cuh','kernels/scan_3132.cu') }}
-      - name: Restore 32 CUDA object
-        id: obj_32
-        if: steps.engine.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: build/32.obj
-          key: prl-scan32-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-32-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_abi.cuh','kernels/ada_v32_warp.cuh','kernels/ada_v34_arith.cuh','kernels/scan_3232.cu') }}
-      - name: Restore 35 CUDA object
-        id: obj_35
-        if: steps.engine.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: build/35.obj
-          key: prl-scan35-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-35-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/ada_v35_aligned.cuh','kernels/scan_3535.cu') }}
-      - name: Restore 36 CUDA object
-        id: obj_36
-        if: steps.engine.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: build/36.obj
-          key: prl-scan36-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-36-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/ada_v36_correct.cuh','kernels/scan_3636.cu') }}
-      - name: Restore 37 CUDA object
-        id: obj_37
-        if: steps.engine.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: build/37.obj
-          key: prl-scan37-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-37-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/ada_v37_mersenne.cuh','kernels/scan_3737.cu') }}
-      - name: Restore base CUDA object
-        id: obj_base
-        if: steps.engine.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: build/base.obj
-          key: prl-scan32-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-base-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_abi.cuh','kernels/ada_scan_base.cuh','kernels/scan_base32.cu') }}
+          path: build/dispatch38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-dispatch38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_dispatch38.cu','kernels/ada_v38_release.cuh','kernels/scan_runtime.cuh','kernels/scan_host_api.cuh','kernels/scan_abi.cuh') }}
       - uses: Jimver/cuda-toolkit@v0.2.36
         if: steps.engine.outputs.cache-hit != 'true'
         with:
@@ -184,175 +142,79 @@ jobs:
         with:
           path: build/f780.obj
           key: ${{ steps.native.outputs.cache-primary-key }}
-      - name: Build probe if cache miss
+      - name: Build driver38 if cache miss
         if: steps.engine.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force build | Out-Null
-          if (!(Test-Path build/probe.obj)) {
-            Write-Host "[BUILD32] COMPILE probe"
-            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -DPEARL_SCAN21 -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -c experiments/fp8/probe.cu -o build/probe.obj
+          if (!(Test-Path build/driver38.obj)) {
+            Write-Host "[BUILD38] COMPILE driver38"
+            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -c kernels/scan_driver38.cu -o build/driver38.obj
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else { Write-Host "[BUILD32] HIT probe" }
-      - name: Save successful probe object
-        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_probe.outputs.cache-hit != 'true'
+          } else { Write-Host "[BUILD38] HIT driver38" }
+      - name: Save successful driver38 object
+        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_driver38.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: build/probe.obj
-          key: ${{ steps.obj_probe.outputs.cache-primary-key }}
-      - name: Build dispatch if cache miss
+          path: build/driver38.obj
+          key: ${{ steps.obj_driver38.outputs.cache-primary-key }}
+      - name: Build fallback38 if cache miss
         if: steps.engine.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force build | Out-Null
-          if (!(Test-Path build/dispatch.obj)) {
-            Write-Host "[BUILD32] COMPILE dispatch"
-            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -c kernels/scan_dispatch32.cu -o build/dispatch.obj
+          if (!(Test-Path build/fallback38.obj)) {
+            Write-Host "[BUILD38] COMPILE fallback38"
+            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_fallback38.cu -o build/fallback38.obj
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else { Write-Host "[BUILD32] HIT dispatch" }
-      - name: Save successful dispatch object
-        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_dispatch.outputs.cache-hit != 'true'
+          } else { Write-Host "[BUILD38] HIT fallback38" }
+      - name: Save successful fallback38 object
+        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_fallback38.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: build/dispatch.obj
-          key: ${{ steps.obj_dispatch.outputs.cache-primary-key }}
-      - name: Build 29 if cache miss
+          path: build/fallback38.obj
+          key: ${{ steps.obj_fallback38.outputs.cache-primary-key }}
+      - name: Build native38 if cache miss
         if: steps.engine.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force build | Out-Null
-          if (!(Test-Path build/29.obj)) {
-            Write-Host "[BUILD32] COMPILE 29"
-            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_2932.cu -o build/29.obj
+          if (!(Test-Path build/native38.obj)) {
+            Write-Host "[BUILD38] COMPILE native38"
+            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_native38.cu -o build/native38.obj
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else { Write-Host "[BUILD32] HIT 29" }
-      - name: Save successful 29 object
-        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_29.outputs.cache-hit != 'true'
+          } else { Write-Host "[BUILD38] HIT native38" }
+      - name: Save successful native38 object
+        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_native38.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: build/29.obj
-          key: ${{ steps.obj_29.outputs.cache-primary-key }}
-      - name: Build 30 if cache miss
+          path: build/native38.obj
+          key: ${{ steps.obj_native38.outputs.cache-primary-key }}
+      - name: Build dispatch38 if cache miss
         if: steps.engine.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force build | Out-Null
-          if (!(Test-Path build/30.obj)) {
-            Write-Host "[BUILD32] COMPILE 30"
-            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_3032.cu -o build/30.obj
+          if (!(Test-Path build/dispatch38.obj)) {
+            Write-Host "[BUILD38] COMPILE dispatch38"
+            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -c kernels/scan_dispatch38.cu -o build/dispatch38.obj
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else { Write-Host "[BUILD32] HIT 30" }
-      - name: Save successful 30 object
-        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_30.outputs.cache-hit != 'true'
+          } else { Write-Host "[BUILD38] HIT dispatch38" }
+      - name: Save successful dispatch38 object
+        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_dispatch38.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: build/30.obj
-          key: ${{ steps.obj_30.outputs.cache-primary-key }}
-      - name: Build 31 if cache miss
-        if: steps.engine.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force build | Out-Null
-          if (!(Test-Path build/31.obj)) {
-            Write-Host "[BUILD32] COMPILE 31"
-            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_3132.cu -o build/31.obj
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else { Write-Host "[BUILD32] HIT 31" }
-      - name: Save successful 31 object
-        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_31.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: build/31.obj
-          key: ${{ steps.obj_31.outputs.cache-primary-key }}
-      - name: Build 32 if cache miss
-        if: steps.engine.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force build | Out-Null
-          if (!(Test-Path build/32.obj)) {
-            Write-Host "[BUILD32] COMPILE 32"
-            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_3232.cu -o build/32.obj
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else { Write-Host "[BUILD32] HIT 32" }
-      - name: Save successful 32 object
-        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_32.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: build/32.obj
-          key: ${{ steps.obj_32.outputs.cache-primary-key }}
-      - name: Build base if cache miss
-        if: steps.engine.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force build | Out-Null
-          if (!(Test-Path build/base.obj)) {
-            Write-Host "[BUILD32] COMPILE base"
-            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_base32.cu -o build/base.obj
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else { Write-Host "[BUILD32] HIT base" }
-      - name: Save successful base object
-        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_base.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: build/base.obj
-          key: ${{ steps.obj_base.outputs.cache-primary-key }}
-      - name: Build 35 if cache miss
-        if: steps.engine.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force build | Out-Null
-          if (!(Test-Path build/35.obj)) {
-            Write-Host "[BUILD35] COMPILE 35"
-            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_3535.cu -o build/35.obj
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else { Write-Host "[BUILD35] HIT 35" }
-      - name: Save successful 35 object
-        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_35.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: build/35.obj
-          key: ${{ steps.obj_35.outputs.cache-primary-key }}
-      - name: Build 36 if cache miss
-        if: steps.engine.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force build | Out-Null
-          if (!(Test-Path build/36.obj)) {
-            Write-Host "[BUILD36] COMPILE 36"
-            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_3636.cu -o build/36.obj
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else { Write-Host "[BUILD36] HIT 36" }
-      - name: Save successful 36 object
-        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_36.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: build/36.obj
-          key: ${{ steps.obj_36.outputs.cache-primary-key }}
-      - name: Build 37 if cache miss
-        if: steps.engine.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force build | Out-Null
-          if (!(Test-Path build/37.obj)) {
-            Write-Host "[BUILD37] COMPILE 37"
-            nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_3737.cu -o build/37.obj
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else { Write-Host "[BUILD37] HIT 37" }
-      - name: Save successful 37 object
-        if: steps.engine.outputs.cache-hit != 'true' && steps.obj_37.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: build/37.obj
-          key: ${{ steps.obj_37.outputs.cache-primary-key }}
+          path: build/dispatch38.obj
+          key: ${{ steps.obj_dispatch38.outputs.cache-primary-key }}
       - name: Link independently compiled CUDA objects
         if: steps.engine.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          nvcc -cudart static build/probe.obj build/dispatch.obj build/29.obj build/30.obj build/31.obj build/32.obj build/35.obj build/36.obj build/37.obj build/base.obj build/f780.obj -o build/fp8-engine.exe
+          nvcc -cudart static build/driver38.obj build/dispatch38.obj build/fallback38.obj build/native38.obj build/f780.obj -o build/fp8-engine.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: gpu-engine-v37
+          name: gpu-engine-v38
           path: build/fp8-engine.exe
           if-no-files-found: error
       - name: Generate actual SASS and resource inventory
@@ -368,7 +230,7 @@ jobs:
         run: Write-Host "::warning::SASS collection incomplete; see diagnostics status and command log. The independent engine build succeeded."
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V37-SASS-Resources
+          name: Pearl-V38-SASS-Resources
           path: build/diagnostics/
           if-no-files-found: warn
   gpu-windows:
@@ -387,7 +249,7 @@ jobs:
           path: dist
       - uses: actions/download-artifact@v4
         with:
-          name: gpu-engine-v37
+          name: gpu-engine-v38
           path: dist
       - uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -400,8 +262,9 @@ jobs:
           cl /nologo /O2 /MT /EHsc /std:c++17 /DUNICODE /D_UNICODE experiments/v4bridge/launcher.cpp /Fe:dist/Pearl-V4-Test.exe /link comdlg32.lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item dist/v4-official-linux -ErrorAction SilentlyContinue
+          Get-ChildItem dist -Recurse -File | Sort-Object Length -Descending | ForEach-Object { Write-Host ('[SIZE38] {0} {1}' -f $_.Length,$_.FullName) }
           Copy-Item experiments/v4bridge/LOCAL23.md dist/README.txt
-          Copy-Item experiments/v4bridge/profile-v37.ps1 dist/profile-v37.ps1
+          Copy-Item experiments/v4bridge/profile-v38.ps1 dist/profile-v38.ps1
       - name: Smoke-test packaged double-click launcher
         shell: pwsh
         run: |
@@ -415,7 +278,7 @@ jobs:
           Remove-Item dist/logs -Recurse -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V4-Local-Miner-037-Windows-OneClick
+          name: Pearl-V4-Local-Miner-038-Windows-OneClick
           path: dist/
           if-no-files-found: error
   verifier-windows:

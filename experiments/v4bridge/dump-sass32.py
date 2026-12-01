@@ -51,7 +51,7 @@ if nd:
 
 # On Windows the PE executable may fail extraction despite successful link.
 # Try the executable first, then inspect the exact linked objects individually.
-objects = [build / (name + ".obj") for name in ("probe","dispatch","base","29","30","31","32","f780")]
+objects = [build / (name + ".obj") for name in ("driver38","dispatch38","fallback38","native38","f780")]
 def has_sass(s):
     return bool(re.search(r"Function\s*:\s*\S+", s) and re.search(r"/\*[0-9a-fA-F]+\*/", s))
 def has_res(s):
