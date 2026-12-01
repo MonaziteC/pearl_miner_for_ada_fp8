@@ -249,7 +249,7 @@ jobs:
           path: dist
       - uses: actions/download-artifact@v4
         with:
-          name: gpu-engine-v38
+          name: gpu-engine-v40
           path: dist
       - uses: ilammy/msvc-dev-cmd@v1
         with:
