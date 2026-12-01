@@ -3,6 +3,8 @@
 #include "scan_host_api.cuh"
 #include "scan_abi.cuh"
 const void* scan_lookup_35(const char*);
+const void* scan_lookup_36(const char*);
+bool cpu_gate36(const std::vector<uint8_t>&,const std::vector<uint8_t>&,int,int,int);
 bool cpu_gate35(const std::vector<uint8_t>&,const std::vector<uint8_t>&,int,int,int);
 bool cpu_gate34(const std::vector<uint8_t>&,const std::vector<uint8_t>&,int,int,int);
 bool cpu_gate32(const std::vector<uint8_t>&,const std::vector<uint8_t>&,int,int,int);
@@ -10,7 +12,7 @@ extern "C" int pm_f780_pack(const void*,void*,int,int,int,void*);
 extern "C" int pm_f780_launch(const void*,const void*,int,int,int,const void*,const void*,void*,void*,int,void*,int,void*,void*);
 static const void* scan_ref32(const char* name){
     const void* p=nullptr;
-    if((p=scan_lookup_base(name))||(p=scan_lookup_29(name))||(p=scan_lookup_30(name))||(p=scan_lookup_31(name))||(p=scan_lookup_32(name))||(p=scan_lookup_35(name)))return p;
+    if((p=scan_lookup_base(name))||(p=scan_lookup_29(name))||(p=scan_lookup_30(name))||(p=scan_lookup_31(name))||(p=scan_lookup_32(name))||(p=scan_lookup_35(name))||(p=scan_lookup_36(name)))return p;
     throw std::runtime_error(std::string("unregistered CUDA kernel: ")+name);
 }
 inline void* scan_arg32(std::nullptr_t){return nullptr;}
