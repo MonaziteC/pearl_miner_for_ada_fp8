@@ -31,7 +31,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     std::printf("[SCAN_CPU_GATE] M=%d N=%d K=%d tiles=%d samples=%d word_bad=%d %s\n",m,n,k,tiles,cpu_samples,bad,cpu_samples?(bad?"FAIL":"PASS"):"SKIP_REDUNDANT_CPU_GPU_GATE_RETAINED");
     if(bad)return 4;
     if(cpu){
-        bool ok=cpu_gate34(a,b,m,n,k)&&cpu_gate32(a,b,m,n,k)&&cpu_gate31(a,b,m,n,k)&&arithmetic30_cpu()&&digit_gate27()&&weight_gate28<64>(toom_table14<64>())&&weight_gate28<80>(toom_table14<80>());
+        bool ok=cpu_gate35(a,b,m,n,k)&&cpu_gate34(a,b,m,n,k)&&cpu_gate32(a,b,m,n,k)&&cpu_gate31(a,b,m,n,k)&&arithmetic30_cpu()&&digit_gate27()&&weight_gate28<64>(toom_table14<64>())&&weight_gate28<80>(toom_table14<80>());
         ok=sparse_all_gate29(a,b)&&ok;
         return ok?0:4;
     }
@@ -46,7 +46,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
         bool native=prop.major==12&&prop.minor==0;
         if(!native&&!(prop.major==8&&prop.minor==9))continue;
         if(!native&&calibration){
-            bool ok=cpu_gate34(a,b,m,n,k)&&cpu_gate32(a,b,m,n,k)&&cpu_gate31(a,b,m,n,k)&&arithmetic30_cpu()&&sparse_all_gate29(a,b);
+            bool ok=cpu_gate35(a,b,m,n,k)&&cpu_gate34(a,b,m,n,k)&&cpu_gate32(a,b,m,n,k)&&cpu_gate31(a,b,m,n,k)&&arithmetic30_cpu()&&sparse_all_gate29(a,b);
             if(!ok)return 4;
         }
         ++tested;ck(cudaSetDevice(dev));
@@ -101,7 +101,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
             if(single&&mode!=name)return;
             if(live&&calibration&&!native){
                 std::string candidate(name);
-                if(candidate.rfind("SCAN34_",0)!=0&&candidate!="SCAN32_4x2_CHUNK2"&&candidate!="SCAN32_4x2_CHUNK2_PRED"&&candidate!="SCAN32_4x2_CHUNK"&&candidate!="SCAN31_4x2_META_EXP"&&candidate!="SCAN22_4x2_FUSED_64_RAW"&&candidate!="SCAN22_2x2_FUSED_64_RAW"&&candidate!="SCAN24_2x2_S2_FUSED_64_RAW"&&candidate!="SCAN28_2x2_S2_64_I32"){
+                if(candidate.rfind("SCAN35_",0)!=0&&candidate!="SCAN32_4x2_CHUNK2"&&candidate!="SCAN32_4x2_CHUNK2_PRED"&&candidate!="SCAN32_4x2_CHUNK"&&candidate!="SCAN31_4x2_META_EXP"&&candidate!="SCAN22_4x2_FUSED_64_RAW"&&candidate!="SCAN22_2x2_FUSED_64_RAW"&&candidate!="SCAN24_2x2_S2_FUSED_64_RAW"&&candidate!="SCAN28_2x2_S2_64_I32"){
                     std::printf("[SCAN32_PRUNE] device=%d backend=%s reason=previously_slower\n",dev,name);return;
                 }
             }
@@ -126,7 +126,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
             if(errors){
                 // A new candidate is eligible only if its whole calibration
                 // digest set matches the retained official-compatible baseline.
-                if(!single&&(std::string(name).rfind("SCAN29_",0)==0||std::string(name).rfind("SCAN30_",0)==0||std::string(name).rfind("SCAN31_",0)==0||std::string(name).rfind("SCAN32_",0)==0||std::string(name).rfind("SCAN34_",0)==0)&&!bestdig.empty()){
+                if(!single&&(std::string(name).rfind("SCAN29_",0)==0||std::string(name).rfind("SCAN30_",0)==0||std::string(name).rfind("SCAN31_",0)==0||std::string(name).rfind("SCAN32_",0)==0||std::string(name).rfind("SCAN34_",0)==0||std::string(name).rfind("SCAN35_",0)==0)&&!bestdig.empty()){
                     std::printf("[SCAN29_REJECT] device=%d backend=%s reason=exact_digest_gate\n",dev,name);return;
                 }
                 fail=true;return;
@@ -136,9 +136,9 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
             std::printf("[SCAN_FRESH24] device=%d backend=%s pack_ms=%.6f scan_digest_ms=%.6f full_ms=%.6f\n",dev,name,once_pack,once_scan,once);
             // Re-read production-mode hits to ensure digest-disabled scan has same decisions.
             uint32_t c2=0;ck(cudaMemcpy(&c2,count.p,4,cudaMemcpyDeviceToHost));
-            if(c2!=c){if(!single&&(std::string(name).rfind("SCAN31_",0)==0||std::string(name).rfind("SCAN32_",0)==0||std::string(name).rfind("SCAN34_",0)==0)&&!bestdig.empty()){std::printf("[SCAN31_REJECT] backend=%s reason=hit_count\n",name);return;}fail=true;return;}
+            if(c2!=c){if(!single&&(std::string(name).rfind("SCAN31_",0)==0||std::string(name).rfind("SCAN32_",0)==0||std::string(name).rfind("SCAN34_",0)==0||std::string(name).rfind("SCAN35_",0)==0)&&!bestdig.empty()){std::printf("[SCAN31_REJECT] backend=%s reason=hit_count\n",name);return;}fail=true;return;}
             std::vector<uint32_t> hh2(c2);if(c2)ck(cudaMemcpy(hh2.data(),hits.p,4*c2,cudaMemcpyDeviceToHost));std::sort(hh2.begin(),hh2.end());
-            if(hh2!=hh){if(!single&&(std::string(name).rfind("SCAN31_",0)==0||std::string(name).rfind("SCAN32_",0)==0||std::string(name).rfind("SCAN34_",0)==0)&&!bestdig.empty()){std::printf("[SCAN31_REJECT] backend=%s reason=hit_set\n",name);return;}fail=true;return;}
+            if(hh2!=hh){if(!single&&(std::string(name).rfind("SCAN31_",0)==0||std::string(name).rfind("SCAN32_",0)==0||std::string(name).rfind("SCAN34_",0)==0||std::string(name).rfind("SCAN35_",0)==0)&&!bestdig.empty()){std::printf("[SCAN31_REJECT] backend=%s reason=hit_set\n",name);return;}fail=true;return;}
             std::printf("[SCAN_STAGE] device=%d backend=%s M=%d N=%d K=%d pack_ms=%.6f scan_ms=%.6f full_ms=%.6f scan_TMAC_s=%.6f full_TMAC_s=%.6f tiles_s=%.3f fused=%d\n",dev,name,m,n,k,ep,gp,full,gp>0?double(m)*n*k/(gp*1e9):0.0,double(m)*n*k/(full*1e9),1000.0*tiles/full,int(fused));
             if(full<best){best=full;bestname=name;bestdig=got;besthits=hh;}
             }catch(const std::runtime_error& ex){
@@ -333,7 +333,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
                 std::printf("[WARP32] blocks=%d warp_calls=%llu all_clear=%llu mixed=%llu all_residue=%llu lanes_residue=%llu loop_max_sum=%llu carry_all=%llu carry_lanes=%llu digest_bad=%d diagnostic_only=1 %s\n",blocks32,q.calls,q.all_clear,q.mixed,q.all_residue,q.lanes_residue,q.loop_max_sum,q.carry_all,q.carry_lanes,bad32,bad32?"FAIL":"PASS");
                 if(bad32)throw std::runtime_error("V32 warp diagnostic digest mismatch");
             }
-            if(calibration&&!bestdig.empty()){
+            if(calibration&&!live&&!bestdig.empty()){
                 Buffer<unsigned long long> st34(8);ck(cudaMemset(st34.p,0,8*sizeof(unsigned long long)));
                 scan_launch32(scan_ref32("lab34_native"),64,32,da.p,db.p,m,n,k,st34.p);
                 ck(cudaDeviceSynchronize());unsigned long long v34[8]={};ck(cudaMemcpy(v34,st34.p,sizeof(v34),cudaMemcpyDeviceToHost));
@@ -350,6 +350,26 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
             if(eligible("SCAN32_4x2_CHUNK_PRED_MOD",scan_ref32("ada_scan32<4,2,3,false>"),256))test("SCAN32_4x2_CHUNK_PRED_MOD",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<4,2,3,false>"),(m/64)*(n/64),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr);ck(cudaGetLastError());},true);
             if(eligible("SCAN32_2x2_CHUNK",scan_ref32("ada_scan32<2,2,2,false>"),128))test("SCAN32_2x2_CHUNK",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<2,2,2,false>"),(m/32)*(n/64),128,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr);ck(cudaGetLastError());},true);
             if(eligible("SCAN32_2x4_PRED",scan_ref32("ada_scan32<2,4,0,false>"),256))test("SCAN32_2x4_PRED",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<2,4,0,false>"),(m/32)*(n/128),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr);ck(cudaGetLastError());},true);
+            bool lab_ok35[4]={false,false,false,false};
+            if((calibration||single)&&!native){
+                Buffer<unsigned long long> st35(7);
+                int blocks35=std::min(4,(m/64)*(n/64));
+                const char* labs35[]={"ada_scan35<4,2,0,1,true>","ada_scan35<4,2,1,1,true>","ada_scan35<4,2,2,1,true>","ada_scan35<4,2,3,1,true>"};
+                for(int mode35=0;mode35<4;++mode35){
+                    ck(cudaMemset(st35.p,0,7*sizeof(unsigned long long)));
+                    scan_launch32(scan_ref32(labs35[mode35]),blocks35,256,da.p,db.p,m,n,k,dk.p,dt.p,count.p,hits.p,nullptr,st35.p);
+                    ck(cudaDeviceSynchronize());unsigned long long v35[7]={};ck(cudaMemcpy(v35,st35.p,sizeof(v35),cudaMemcpyDeviceToHost));
+                    lab_ok35[mode35]=v35[0]>0&&v35[4]==0&&v35[5]==0;
+                    std::printf("[LAB35] mode=%d groups=%llu fallback=%llu interval=%llu modulus=%llu bound_bad=%llu oracle_bad=%llu max_raw_error=%llu diagnostic_only=1 %s\n",mode35,v35[0],v35[1],v35[2],v35[3],v35[4],v35[5],v35[6],lab_ok35[mode35]?"PASS":"REJECT");
+                }
+            }
+            if(lab_ok35[0]&&eligible("SCAN35_4x2_FP16_INTERVAL",scan_ref32("ada_scan35<4,2,0,1,false>"),256))test("SCAN35_4x2_FP16_INTERVAL",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan35<4,2,0,1,false>"),(m/64)*(n/64),256,da.p,db.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr);ck(cudaGetLastError());},true);
+            if(lab_ok35[1]&&eligible("SCAN35_4x2_FP16_MOD255",scan_ref32("ada_scan35<4,2,1,1,false>"),256))test("SCAN35_4x2_FP16_MOD255",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan35<4,2,1,1,false>"),(m/64)*(n/64),256,da.p,db.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr);ck(cudaGetLastError());},true);
+            if(lab_ok35[1]&&eligible("SCAN35_4x2_FP16_MOD255_C2",scan_ref32("ada_scan35<4,2,1,2,false>"),256))test("SCAN35_4x2_FP16_MOD255_C2",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan35<4,2,1,2,false>"),(m/64)*(n/64),256,da.p,db.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr);ck(cudaGetLastError());},true);
+            if(lab_ok35[2]&&eligible("SCAN35_4x2_FP16_DUAL",scan_ref32("ada_scan35<4,2,2,1,false>"),256))test("SCAN35_4x2_FP16_DUAL",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan35<4,2,2,1,false>"),(m/64)*(n/64),256,da.p,db.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr);ck(cudaGetLastError());},true);
+            if(lab_ok35[1]&&eligible("SCAN35_4x1_FP16_MOD255_C2",scan_ref32("ada_scan35<4,1,1,2,false>"),128))test("SCAN35_4x1_FP16_MOD255_C2",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan35<4,1,1,2,false>"),(m/64)*(n/32),128,da.p,db.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr);ck(cudaGetLastError());},true);
+            if(lab_ok35[3]&&eligible("SCAN35_4x2_FP8_TRIPLE",scan_ref32("ada_scan35<4,2,3,1,false>"),256))test("SCAN35_4x2_FP8_TRIPLE",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan35<4,2,3,1,false>"),(m/64)*(n/64),256,da.p,db.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr);ck(cudaGetLastError());},true);
+            if(lab_ok35[3]&&eligible("SCAN35_4x2_FP8_TRIPLE_C2",scan_ref32("ada_scan35<4,2,3,2,false>"),256))test("SCAN35_4x2_FP8_TRIPLE_C2",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan35<4,2,3,2,false>"),(m/64)*(n/64),256,da.p,db.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr);ck(cudaGetLastError());},true);
             if(eligible("SCAN34_4x2_ROWPACK_CHUNK2",scan_ref32("ada_scan34<4,2,0,2>"),256))test("SCAN34_4x2_ROWPACK_CHUNK2",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan34<4,2,0,2>"),(m/64)*(n/64),256,da.p,db.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},true);
             if(eligible("SCAN34_4x2_ROWPACK_CHUNK4",scan_ref32("ada_scan34<4,2,0,4>"),256))test("SCAN34_4x2_ROWPACK_CHUNK4",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan34<4,2,0,4>"),(m/64)*(n/64),256,da.p,db.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},true);
             if(eligible("SCAN34_4x1_ROWPACK_CHUNK2",scan_ref32("ada_scan34<4,1,0,2>"),128))test("SCAN34_4x1_ROWPACK_CHUNK2",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan34<4,1,0,2>"),(m/64)*(n/32),128,da.p,db.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},true);
@@ -530,6 +550,13 @@ int queue_batch28(const std::vector<std::pair<unsigned,std::string>>& batch,cons
         if(mode=="ADA_TOOM80_TILE_8W"){scan_encode15<5,2,16><<<(int(asize)+127)/128,128>>>(ap,z.l80.p,z.ad.p,z.am.p,m,k);if(!reuse_b)scan_encode15<5,2,8><<<(int(bsize)+127)/128,128>>>(bp,z.l80.p,z.bd.p,z.bm.p,n,k);ck(cudaGetLastError());ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan21<8,80,2,false,false>"),mac_blocks,256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p);ck(cudaGetLastError());break;}
         if(mode=="ADA_TOOM64_TILE_BOUNDS"){scan_encode15<5,2,16><<<(int(asize)+127)/128,128>>>(ap,z.l64.p,z.ad.p,z.am.p,m,k);if(!reuse_b)scan_encode15<5,2,8><<<(int(bsize)+127)/128,128>>>(bp,z.l64.p,z.bd.p,z.bm.p,n,k);ck(cudaGetLastError());ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan21<8,64,2,true,false>"),mac_blocks,256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p);ck(cudaGetLastError());break;}
         if(mode=="ADA_TOOM64_TILE_MAD"){scan_encode15<5,2,16><<<(int(asize)+127)/128,128>>>(ap,z.l64.p,z.ad.p,z.am.p,m,k);if(!reuse_b)scan_encode15<5,2,8><<<(int(bsize)+127)/128,128>>>(bp,z.l64.p,z.bd.p,z.bm.p,n,k);ck(cudaGetLastError());ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan21<8,64,2,false,true>"),mac_blocks,256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p);ck(cudaGetLastError());break;}
+        if(mode=="SCAN35_4x2_FP16_INTERVAL"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan35<4,2,0,1,false>"),(m/64)*(n/64),256,ap,bp,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr);ck(cudaGetLastError());break;}
+        if(mode=="SCAN35_4x2_FP16_MOD255"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan35<4,2,1,1,false>"),(m/64)*(n/64),256,ap,bp,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr);ck(cudaGetLastError());break;}
+        if(mode=="SCAN35_4x2_FP16_MOD255_C2"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan35<4,2,1,2,false>"),(m/64)*(n/64),256,ap,bp,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr);ck(cudaGetLastError());break;}
+        if(mode=="SCAN35_4x2_FP16_DUAL"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan35<4,2,2,1,false>"),(m/64)*(n/64),256,ap,bp,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr);ck(cudaGetLastError());break;}
+        if(mode=="SCAN35_4x1_FP16_MOD255_C2"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan35<4,1,1,2,false>"),(m/64)*(n/32),128,ap,bp,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr);ck(cudaGetLastError());break;}
+        if(mode=="SCAN35_4x2_FP8_TRIPLE"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan35<4,2,3,1,false>"),(m/64)*(n/64),256,ap,bp,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr);ck(cudaGetLastError());break;}
+        if(mode=="SCAN35_4x2_FP8_TRIPLE_C2"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan35<4,2,3,2,false>"),(m/64)*(n/64),256,ap,bp,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr);ck(cudaGetLastError());break;}
         if(mode=="SCAN34_4x2_ROWPACK_CHUNK2"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan34<4,2,0,2>"),(m/64)*(n/64),256,ap,bp,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p);ck(cudaGetLastError());break;}
         if(mode=="SCAN34_4x2_ROWPACK_CHUNK4"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan34<4,2,0,4>"),(m/64)*(n/64),256,ap,bp,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p);ck(cudaGetLastError());break;}
         if(mode=="SCAN34_4x1_ROWPACK_CHUNK2"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan34<4,1,0,2>"),(m/64)*(n/32),128,ap,bp,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p);ck(cudaGetLastError());break;}

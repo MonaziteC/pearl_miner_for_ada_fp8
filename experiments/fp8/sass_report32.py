@@ -24,6 +24,6 @@ with (out/"sass-counts.csv").open("w",newline="",encoding="utf-8") as f:
 with (out/"sass-summary.txt").open("w",encoding="utf-8") as f:
     f.write("STATIC COUNTS ONLY; not dynamic instructions or timing.\n")
     for arch,name,c in rows:
-        if any(k in name for k in ("ada_scan22","ada_scan32","ada_fused31","lab31_replay","ada_hybrid30")):
+        if any(k in name for k in ("ada_scan22","ada_scan32","ada_scan35","ada_fused31","lab31_replay","ada_hybrid30")):
             f.write(f"{arch} {name} total={sum(c.values())} "+ " ".join(f"{k}={v}" for k,v in c.most_common())+"\n")
 print("[SASS32] functions",len(rows),"opcode_classes",len(ops))
