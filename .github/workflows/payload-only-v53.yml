@@ -1,17 +1,21 @@
-name: Pearl Ada FP8 Exponent Bands Payload V53
+name: Pearl Ada SCAN32 Pipeline Diagnostic Payload V54
 on:
   push:
-    branches: [v53-fp8-bands]
+    branches: [v54-scan32-pipeline]
     paths:
       - 'kernels/**'
       - 'experiments/fp8/gen_scan_common32.py'
-      - 'experiments/fp8/search_encoding53.py'
+      - 'experiments/fp8/V54.md'
+      - 'experiments/fp8/ncu-scan32-v54.ps1'
+      - 'docs/ALGORITHM_REGISTRY.md'
+      - 'docs/algorithm-proposals/V54-scan32-pipeline.md'
+      - '.github/workflows/payload-only-v54.yml'
       - '.github/workflows/payload-only-v53.yml'
       - 'experiments/v4bridge/dump-sass32.py'
       - 'experiments/fp8/sass_report32.py'
   workflow_dispatch:
 concurrency:
-  group: pearl-ada-payload-v53-${{ github.ref }}
+  group: pearl-ada-payload-v54-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -30,9 +34,6 @@ jobs:
           "version=$env:ImageVersion" >> $env:GITHUB_OUTPUT
       - name: Generate canonical device helpers
         run: python experiments/fp8/gen_scan_common32.py
-      - name: Exhaustive bounded FP8 digit encoding search and pair gate
-        run: python experiments/fp8/search_encoding53.py
-
       - name: Restore f780 object
         id: f780
         uses: actions/cache/restore@v4
@@ -59,7 +60,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/native38.obj
-          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-native38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_native38.cu','build/generated/v53_encoding.cuh') }}
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-native38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_native38.cu') }}
 
       - name: Restore dispatch38 object
         id: dispatch38
@@ -156,8 +157,8 @@ jobs:
           foreach ($symbol in @("pm_payload_abi_version","pm_payload_algorithm_version","pm_payload_run")) {
             if ($exports -notmatch $symbol) { throw "Missing payload export: $symbol" }
           }
-          Write-Host "[V53_DLL] export table PASS"
-          python -c 'import ctypes; d=ctypes.CDLL("build/fp8-payload.dll"); assert d.pm_payload_abi_version()==1 and d.pm_payload_algorithm_version()==53; print("[V53_DLL] actual version PASS")'
+          Write-Host "[V54_DLL] export table PASS"
+          python -c 'import ctypes; d=ctypes.CDLL("build/fp8-payload.dll"); assert d.pm_payload_abi_version()==1 and d.pm_payload_algorithm_version()==54; print("[V54_DLL] actual version PASS")'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Report compiled SCAN32 resources
@@ -177,7 +178,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Pearl-Ada-FP8-SASS-V053
+          name: Pearl-Ada-FP8-SASS-V054
           path: build/diagnostics/*
           if-no-files-found: warn
 
@@ -186,16 +187,18 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force build/payload-dist | Out-Null
           Copy-Item build/fp8-payload.dll build/payload-dist/fp8-payload.dll
+          Copy-Item experiments/fp8/V54.md build/payload-dist/V54.md
+          Copy-Item experiments/fp8/ncu-scan32-v54.ps1 build/payload-dist/ncu-scan32-v54.ps1
           $manifest = @{
-            algorithm_version = 53
+            algorithm_version = 54
             payload_abi = 1
             target = "NVIDIA Ada SM89"
-            arithmetic = "V53 diagnostic native dense K16/K32 exponent bands, actual sparse MMA complement, bounded searched FP8 digit codebook"
+            arithmetic = "Unchanged production SCAN32 MODE18 Toom64 + Split32 + replay46; diagnostic-only clock64 stage instrumentation"
             baseline = "SCAN32_4x2_CHUNK2"
             candidates = @("SCAN32_4x2_CHUNK2","SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR","F780_NATIVE")
             native_control = "SCAN42_FP8_H_CRT3_PREPACK_2x2 (control only)"
-            diagnostics = @("EBP_K16_BAND2","EBP_K32_BAND1","SPARSE_COMPLEMENT_FIXED","SPARSE_COMPLEMENT_RANKED","SPARSE_EBP_BAND2","SEARCHED_FP8_DIGITS")
-            exactness_gate = "Production MODE4/MODE18 full digest and hit set; diagnostic raw dots and eight-step BW replay checked against independent CPU group; no diagnostic promotion"
+            diagnostics = @("MODE18 shared LUT","MODE18 load/encode/stage","MODE18 Toom fragment+MMA","MODE18 Split32 accumulation/reconstruction","MODE18 replay46","MODE18 inter-K32 barrier","MODE18 fold/shuffle","MODE18 BLAKE3 jackpot")
+            exactness_gate = "MODE4/MODE18 all-tile digest and hit-set comparison; instrumented MODE18 must match the same-run exact result; no diagnostic promotion"
             source_commit = $env:GITHUB_SHA
             package_scope = "payload-only; no host executable or miner/test launcher rebuilt"
           } | ConvertTo-Json -Depth 5
@@ -205,6 +208,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-FP8-Payload-V053-Windows
+          name: Pearl-Ada-FP8-Payload-V054-Windows
           path: build/payload-dist/*
           if-no-files-found: error
