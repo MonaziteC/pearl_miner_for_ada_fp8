@@ -284,9 +284,9 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
 }
 
 
-// Queue independent jobs with separate output buffers. The same default
-// stream orders reused scratch encoding and kernels, without a host wait
-// between jobs. Input ownership remains alive until the final fence.
+// Queue independent jobs with separate output buffers. V50 sweeps the
+// original default stream against 2/4/8 nonblocking CUDA streams for SCAN32.
+// Per-job events and a final cross-stream fence keep output ownership safe.
 struct Params28{uint32_t key[8],bound[8];};
 __global__ void params28(Params28 x,uint32_t* key,uint32_t* bound,uint32_t* count){
     int i=threadIdx.x;if(i<8){key[i]=x.key[i];bound[i]=x.bound[i];}if(!i)*count=0;
