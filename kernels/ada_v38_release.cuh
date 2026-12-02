@@ -75,17 +75,17 @@ static bool run_pipeline_diag(ScanBuffers25& z,int m,int n,int k,int dev,
     }
     const char* replay_names[5]={"plane_anchor_carry","mask_build","candidate_enum_loop","residue46_arithmetic","finalize_rounding"};
     uint64_t replay_sum=0;for(int s=8;s<13;++s)replay_sum+=med[s];
-    std::printf("[PIPELINE_REPLAY_PROFILE] device=%d parent_replay_p50_cycles=%llu substage_sum_p50_cycles=%llu substage_to_parent_pct=%.2f\\n",
+    std::printf("[PIPELINE_REPLAY_PROFILE] device=%d parent_replay_p50_cycles=%llu substage_sum_p50_cycles=%llu substage_to_parent_pct=%.2f\n",
         dev,(unsigned long long)med[4],(unsigned long long)replay_sum,med[4]?100.0*double(replay_sum)/double(med[4]):0.0);
     for(int s=0;s<5;++s){
         int i=s+8;
-        std::printf("[PIPELINE_REPLAY_STAGE] device=%d name=%s cta_p50_cycles=%llu cta_p90_cycles=%llu cta_p99_cycles=%llu cta_max_cycles=%llu share_of_replay_substage_sum_pct=%.2f\\n",
+        std::printf("[PIPELINE_REPLAY_STAGE] device=%d name=%s cta_p50_cycles=%llu cta_p90_cycles=%llu cta_p99_cycles=%llu cta_max_cycles=%llu share_of_replay_substage_sum_pct=%.2f\n",
             dev,replay_names[s],(unsigned long long)med[i],(unsigned long long)q(dist[i],90),
             (unsigned long long)q(dist[i],99),(unsigned long long)dist[i].back(),
             replay_sum?100.0*double(med[i])/double(replay_sum):0.0);
     }
-    if(po!=doo)std::printf("[PIPELINE_RESOURCE_WARN] production_active_cta=%d diagnostic_active_cta=%d stage_cycle_shares_are_indicative_only\\n",po,doo);
-    std::printf("[PIPELINE_END] production_kernel_unchanged=1 replay46_internal_stages=5 diagnostic_only=1 digest_gate=PASS\\n");
+    if(po!=doo)std::printf("[PIPELINE_RESOURCE_WARN] production_active_cta=%d diagnostic_active_cta=%d stage_cycle_shares_are_indicative_only\n",po,doo);
+    std::printf("[PIPELINE_END] production_kernel_unchanged=1 replay46_internal_stages=5 diagnostic_only=1 digest_gate=PASS\n");
     return true;
  }catch(const std::exception& e){
     std::printf("[PIPELINE_SKIP] device=%d reason=%s\n",dev,e.what());return false;

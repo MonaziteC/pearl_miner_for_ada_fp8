@@ -497,7 +497,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
         }
         if constexpr(PIPELINE_DIAG){
             diag_cycles[7]=lane==0?uint32_t(clock64())-diag_clock:0u;
-            size_t base=(size_t(blockIdx.x)*blockDim.x+threadIdx.x)*8;
+            size_t base=(size_t(blockIdx.x)*blockDim.x+threadIdx.x)*13;
             for(int i=0;i<13;++i)pipeline_diag[base+i]=diag_cycles[i];
         }
 }
@@ -522,7 +522,7 @@ template<int MODE> static bool gate_mode32(const std::vector<uint8_t>& a,const s
             }
             int64_t raw=0;for(int i=0;i<32;++i)raw+=int64_t(fixed_fp8(ar[i]))*fixed_fp8(br[i]);
             WarpStats32 unused{};auto ap=make_planes(ar),bp=make_planes(br);
-            uint32_t want=group(ar,br,prev),got=replay32<MODE,false>(ar,br,ap,bp,prev,raw,unused,nullptr;++groups;
+            uint32_t want=group(ar,br,prev),got=replay32<MODE,false>(ar,br,ap,bp,prev,raw,unused,nullptr);++groups;
             if(got!=want){std::printf("[REPLAY32_CPU_GATE] mode=%d chain=%d group=%d got=%08x want=%08x FAIL\n",MODE,chain,s,got,want);return false;}
             prev=want;
         }

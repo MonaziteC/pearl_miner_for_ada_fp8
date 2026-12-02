@@ -10,8 +10,6 @@ on:
       - 'experiments/fp8/ncu-scan32-v54.ps1'
       - 'docs/ALGORITHM_REGISTRY.md'
       - 'docs/algorithm-proposals/V54-scan32-pipeline.md'
-      - '.github/workflows/payload-only-v54.yml'
-      - '.github/workflows/payload-only-v53.yml'
       - '.github/workflows/payload-only-v53.yml'
       - 'experiments/v4bridge/dump-sass32.py'
       - 'experiments/fp8/sass_report32.py'
@@ -160,7 +158,7 @@ jobs:
             if ($exports -notmatch $symbol) { throw "Missing payload export: $symbol" }
           }
           Write-Host "[V55_DLL] export table PASS"
-          python -c 'import ctypes; d=ctypes.CDLL("build/fp8-payload.dll"); assert d.pm_payload_abi_version()==1 and d.pm_payload_algorithm_version()==55; print("[V54_DLL] actual version PASS")'
+          python -c 'import ctypes; d=ctypes.CDLL("build/fp8-payload.dll"); assert d.pm_payload_abi_version()==1 and d.pm_payload_algorithm_version()==55; print("[V55_DLL] actual version PASS")'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Report compiled SCAN32 resources
@@ -190,7 +188,7 @@ jobs:
           New-Item -ItemType Directory -Force build/payload-dist | Out-Null
           Copy-Item build/fp8-payload.dll build/payload-dist/fp8-payload.dll
           Copy-Item experiments/fp8/V55.md build/payload-dist/V55.md
-          Copy-Item experiments/fp8/ncu-scan32-v54.ps1 build/payload-dist/ncu-scan32-v54.ps1
+          Copy-Item experiments/fp8/ncu-scan32-v54.ps1 build/payload-dist/ncu-scan32-v55.ps1
           $manifest = @{
             algorithm_version = 55
             payload_abi = 1
