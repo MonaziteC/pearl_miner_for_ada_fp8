@@ -9,6 +9,14 @@ on:
       - '.github/workflows/payload-only-v50.yml'
       - 'experiments/v4bridge/dump-sass32.py'
       - 'experiments/fp8/sass_report32.py'
+  pull_request:
+    branches: [v49-scan32]
+    paths:
+      - 'kernels/**'
+      - 'experiments/fp8/gen_scan_common32.py'
+      - '.github/workflows/payload-only-v50.yml'
+      - 'experiments/v4bridge/dump-sass32.py'
+      - 'experiments/fp8/sass_report32.py'
   workflow_dispatch:
 concurrency:
   group: pearl-ada-payload-v50-${{ github.ref }}
