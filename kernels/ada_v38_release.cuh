@@ -13,100 +13,6 @@ struct ScanBuffers25{
 
 static void pack41(const uint8_t* src,uint32_t* dst,size_t bytes){int groups=int(bytes/32);scan_launch32(scan_ref32("prepack41"),(groups*8+255)/256,256,src,dst,groups);ck(cudaGetLastError());}
 
-// Diagnostic-only clock64 sampling inside the unchanged MODE18 dataflow.
-// One of every 16 K32 iterations is sampled; no arithmetic operation is removed.
-// V56: each Replay46 substage is timed in a separate kernel specialization.
-// Only one substage counter plus the parent Replay46 counter is live per thread.
-static bool run_replay56_diag(ScanBuffers25& z,int m,int n,int k,int dev,
- const std::vector<uint32_t>& expected_digest,const std::vector<uint32_t>& expected_hits){
- try{
-    constexpr int threads=256,stage_count=4;
-    const int blocks=(m/64)*(n/64),tiles=(m/16)*(n/32),ng=k/32,sampled=(ng+15)/16;
-    if(expected_digest.size()!=size_t(tiles)*8)throw std::runtime_error("Replay56 expected digest size");
-    const char* kernels[stage_count]={
-        "ada_scan32<4,2,18,false,6,false,0>",
-        "ada_scan32<4,2,18,false,6,false,1>",
-        "ada_scan32<4,2,18,false,6,false,2>",
-        "ada_scan32<4,2,18,false,6,false,3>"
-    };
-    const char* names[stage_count]={
-        "plane_anchor_carry","mask_build","candidate_enum_plus_residue","finalize_rounding"
-    };
-    const void* production=scan_ref32("ada_scan32<4,2,18,false,6>");
-    cudaFuncAttributes pa{};int production_cta=0;
-    ck(cudaFuncGetAttributes(&pa,production));
-    ck(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&production_cta,production,threads,0));
-    for(int stage=0;stage<stage_count;++stage){
-        const void* fn=scan_ref32(kernels[stage]);
-        cudaFuncAttributes at{};int active_cta=0;
-        ck(cudaFuncGetAttributes(&at,fn));
-        ck(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active_cta,fn,threads,0));
-        const bool resource_target=(at.numRegs<=80&&active_cta==production_cta);
-        std::printf("[REPLAY56_RESOURCE] device=%d stage=%s production_regs=%d production_active_cta=%d diagnostic_regs=%d diagnostic_shared=%zu diagnostic_local=%zu diagnostic_active_cta=%d target_regs_le_80=%d same_active_cta=%d target=%s\n",
-            dev,names[stage],pa.numRegs,production_cta,at.numRegs,at.sharedSizeBytes,at.localSizeBytes,active_cta,
-            int(at.numRegs<=80),int(active_cta==production_cta),resource_target?"PASS":"WARN");
-        Buffer<uint32_t> profile(size_t(blocks)*threads*2);
-        ck(cudaMemsetAsync(z.count.p,0,sizeof(uint32_t)));
-        ck(cudaMemsetAsync(z.dig.p,0,size_t(tiles)*8*sizeof(uint32_t)));
-        Timer timer;ck(cudaEventRecord(timer.a));
-        scan_launch32(fn,dim3(blocks),dim3(threads),z.da.p,z.db.p,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,
-            m,n,k,z.dk.p,z.dt.p,z.count.p,z.hits.p,z.dig.p,nullptr,profile.p);
-        ck(cudaGetLastError());ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));
-        float kernel_ms=0;ck(cudaEventElapsedTime(&kernel_ms,timer.a,timer.b));
-        std::vector<uint32_t> got(size_t(tiles)*8);
-        ck(cudaMemcpy(got.data(),z.dig.p,got.size()*4,cudaMemcpyDeviceToHost));
-        uint32_t count=0;ck(cudaMemcpy(&count,z.count.p,4,cudaMemcpyDeviceToHost));
-        if(count>uint32_t(tiles))throw std::runtime_error("Replay56 hit overflow");
-        std::vector<uint32_t> hits(count);
-        if(count)ck(cudaMemcpy(hits.data(),z.hits.p,size_t(count)*4,cudaMemcpyDeviceToHost));
-        std::sort(hits.begin(),hits.end());
-        uint64_t bad_words=0;
-        for(size_t i=0;i<got.size();++i)bad_words+=got[i]!=expected_digest[i];
-        const bool hit_match=hits==expected_hits;
-        std::printf("[REPLAY56_GATE] device=%d stage=%s all_tiles=%d digest_words=%zu bad_words=%llu hits=%u hit_set_match=%d %s\n",
-            dev,names[stage],tiles,got.size(),(unsigned long long)bad_words,count,int(hit_match),
-            (bad_words||!hit_match)?"FAIL":"PASS");
-        if(bad_words||!hit_match)return false;
-        std::vector<uint32_t> raw(size_t(blocks)*threads*2);
-        ck(cudaMemcpy(raw.data(),profile.p,raw.size()*4,cudaMemcpyDeviceToHost));
-        std::vector<uint64_t> parent_dist(blocks),stage_dist(blocks),ratio_dist(blocks);
-        uint64_t nested_gt_parent=0;
-        for(int b=0;b<blocks;++b){
-            uint64_t parent_max=0,stage_max=0,worst_ratio=0;
-            for(int t=0;t<threads;++t){
-                size_t base=(size_t(b)*threads+t)*2;
-                uint64_t parent=raw[base],sub=raw[base+1];
-                parent_max=std::max(parent_max,parent);stage_max=std::max(stage_max,sub);
-                if(sub>parent)++nested_gt_parent;
-                uint64_t ratio=parent?(sub*10000ull+parent/2)/parent:(sub?~uint64_t(0):0);
-                worst_ratio=std::max(worst_ratio,ratio);
-            }
-            parent_dist[b]=sampled?parent_max*uint64_t(ng)/uint64_t(sampled):0;
-            stage_dist[b]=sampled?stage_max*uint64_t(ng)/uint64_t(sampled):0;
-            ratio_dist[b]=worst_ratio;
-        }
-        std::sort(parent_dist.begin(),parent_dist.end());
-        std::sort(stage_dist.begin(),stage_dist.end());
-        std::sort(ratio_dist.begin(),ratio_dist.end());
-        auto q=[](const std::vector<uint64_t>& v,unsigned p){return v[(v.size()-1)*p/100];};
-        const uint64_t parent_p50=q(parent_dist,50),stage_p50=q(stage_dist,50);
-        std::printf("[REPLAY56_PROFILE] device=%d stage=%s kernel_ms=%.6f total_k32=%d sampled_k32=%d sample_stride=16 sample_scale=%.3f parent_p50_cycles=%llu stage_p50_cycles=%llu stage_to_parent_p50_pct=%.2f stage_p90=%llu stage_p99=%llu stage_max=%llu\n",
-            dev,names[stage],kernel_ms,ng,sampled,double(ng)/double(sampled),
-            (unsigned long long)parent_p50,(unsigned long long)stage_p50,
-            parent_p50?100.0*double(stage_p50)/double(parent_p50):0.0,
-            (unsigned long long)q(stage_dist,90),(unsigned long long)q(stage_dist,99),
-            (unsigned long long)stage_dist.back());
-        std::printf("[REPLAY56_CONSISTENCY] device=%d stage=%s cta_worst_thread_ratio_p50_pct=%.2f p99_pct=%.2f max_pct=%.2f nested_gt_parent_threads=%llu status=%s\n",
-            dev,names[stage],double(q(ratio_dist,50))/100.0,double(q(ratio_dist,99))/100.0,
-            double(ratio_dist.back())/100.0,(unsigned long long)nested_gt_parent,
-            nested_gt_parent?"WARN":"PASS");
-    }
-    std::printf("[REPLAY56_END] production_kernel_unchanged=1 isolated_replay_stages=4 diagnostic_only=1 all_stage_digest_hit_gates=PASS\n");
-    return true;
- }catch(const std::exception& e){
-    std::printf("[REPLAY56_SKIP] device=%d reason=%s\n",dev,e.what());return false;
- }
-}
 int production_scan21(const std::string& dir,bool cpu,const std::string& results,int selected,const std::string& mode,const ResidentJob27* job){
     auto params=read(dir+"/params.bin",84);
     if(std::memcmp(params.data(),"PRLSCN01",8))throw std::runtime_error("bad production bundle");
@@ -134,7 +40,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     if(bad)return 4;
     if(cpu)return cpu_gate32(a,b,m,n,k)&&weight_gate28<64>(toom_table14<64>())?0:4;
     if(calibration){
-        std::printf("[V55_RELEASE] exact=MODE4;MODE18 native_control=V42_2x2 diagnostic=MODE18_PIPELINE_CLOCK64 all_tile_digest=1 v53_lab_payload=removed\n");
+        std::printf("[V57_RELEASE] exact=MODE4;MODE18;MODE20_ONEHIT_RESIDUE46 native_control=V42_2x2 all_tile_digest=1 v53_lab_payload=removed\n");
     }
     int dc=0,tested=0;ck(cudaGetDeviceCount(&dc));bool fail=false;bool single=selected>=0&&mode!="AUTO";
     std::vector<uint32_t> cross;
@@ -193,7 +99,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
         auto test=[&](const char* name,auto&& prep,auto&& scan,bool fused=false){
             if(single&&mode!=name)return;
             const std::string candidate_name(name);
-            bool scan32_candidate=candidate_name=="SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR";
+            bool scan32_candidate=candidate_name=="SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR"||candidate_name=="SCAN32_4x2_V57_ONEHIT_RESIDUE46";
             bool native_control=candidate_name=="SCAN42_FP8_H_CRT3_PREPACK_2x2";
             bool experimental=scan32_candidate||native_control;
             try{
@@ -257,15 +163,15 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
             if(eligible("SCAN32_4x2_CHUNK2",scan_ref32("ada_scan32<4,2,4,false>"),256))test("SCAN32_4x2_CHUNK2",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<4,2,4,false>"),(m/64)*(n/64),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr,nullptr);ck(cudaGetLastError());},true);
             if(eligible("SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR",scan_ref32("ada_scan32<4,2,18,false,6>"),256))
                 test("SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<4,2,18,false,6>"),(m/64)*(n/64),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr,nullptr);ck(cudaGetLastError());},true);
+            if(eligible("SCAN32_4x2_V57_ONEHIT_RESIDUE46",scan_ref32("ada_scan32<4,2,20,false,6>"),256))
+                test("SCAN32_4x2_V57_ONEHIT_RESIDUE46",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<4,2,20,false,6>"),(m/64)*(n/64),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr,nullptr);ck(cudaGetLastError());},true);
             if(eligible("SCAN42_FP8_H_CRT3_PREPACK_2x2",scan_ref32("ada_scan42_h<2,2>"),128)){
                 z.ensure41(asize,bsize);
                 test("SCAN42_FP8_H_CRT3_PREPACK_2x2",[&](){pack41(da.p,z.pa41->p,asize);if(!reuse_b)pack41(db.p,z.pb41->p,bsize);},
                     [&](uint32_t* d){ck(cudaMemsetAsync(z.fallback41.p,0,4));scan_launch32(scan_ref32("ada_scan42_h<2,2>"),(m/32)*(n/64),128,da.p,db.p,z.pa41->p,z.pb41->p,m,n,k,dk.p,dt.p,count.p,hits.p,d,z.fallback41.p);ck(cudaGetLastError());});
             }
         }
-        if(!native&&calibration&&!bestdig.empty()){
-            if(!run_replay56_diag(z,m,n,k,dev,bestdig,besthits))fail=true;
-        }
+        // V57 times only production candidates; V56 diagnostic kernels remain archived in V56.
         if(bestdig.empty()){fail=true;continue;}
         if(single)z.packed_mode=mode;else z.packed_mode.clear();
         if(selected>=0){std::ofstream stats(results+"/worker-stats.txt");stats.precision(10);stats<<bestname<<" "<<best<<"\n";if(!stats)throw std::runtime_error("write worker stats failed");}
@@ -357,6 +263,7 @@ int queue_batch28(const std::vector<std::pair<unsigned,std::string>>& batch,cons
         }
         if(mode=="SCAN32_4x2_CHUNK2"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan32<4,2,4,false>"),(m/64)*(n/64),256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);ck(cudaGetLastError());break;}
         if(mode=="SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan32<4,2,18,false,6>"),(m/64)*(n/64),256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);ck(cudaGetLastError());break;}
+        if(mode=="SCAN32_4x2_V57_ONEHIT_RESIDUE46"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan32<4,2,20,false,6>"),(m/64)*(n/64),256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);ck(cudaGetLastError());break;}
         throw std::runtime_error("unmapped calibrated backend: "+mode);
         } while(false);
         ck(cudaEventRecord(slot.time.b));z.last_b27=job.b;z.packed_mode=mode;
