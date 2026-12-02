@@ -56,6 +56,8 @@ static bool run_pipeline_diag(ScanBuffers25& z,int m,int n,int k,int dev,
             uint32_t mx=0;
             for(int t=0;t<threads;++t)mx=std::max(mx,raw[(size_t(b)*threads+t)*stages+s]);
             uint64_t v=mx;
+            // These stages are measured only on the same stride-16 K32
+            // samples. Expand each sampled accumulator exactly once.
             if(((s>=1&&s<=5)||(s>=8&&s<13))&&sampled)v=v*uint64_t(ng)/uint64_t(sampled);
             dist[s][b]=v;
         }
@@ -65,7 +67,7 @@ static bool run_pipeline_diag(ScanBuffers25& z,int m,int n,int k,int dev,
     uint64_t med[stages]={},sum=0;
     auto q=[&](const std::vector<uint64_t>& v,unsigned p){return v[(v.size()-1)*p/100];};
     for(int s=0;s<stages;++s){med[s]=q(dist[s],50);if(s<8)sum+=med[s];}
-    std::printf("[PIPELINE_PROFILE] device=%d mode=MODE18 kernel_ms=%.6f ctas=%d threads=%d total_k32=%d sample_stride=16 sampled_k32=%d sample_scale=%d timing_scope=per_thread_max_per_cta estimated_loop_cycles_scaled=1\n",
+    std::printf("[PIPELINE_PROFILE] device=%d mode=MODE18 kernel_ms=%.6f ctas=%d threads=%d total_k32=%d sample_stride=16 sampled_k32=%d sample_scale=%d timing_scope=per_thread_max_per_cta sampled_stages_scaled_once=1\n",
         dev,ms,blocks,threads,ng,sampled,sampled?ng/sampled:0);
     for(int s=0;s<8;++s){
         std::printf("[PIPELINE_STAGE] device=%d name=%s cta_p50_cycles=%llu cta_p90_cycles=%llu cta_p99_cycles=%llu cta_max_cycles=%llu share_of_median_sum_pct=%.2f\n",
@@ -75,8 +77,27 @@ static bool run_pipeline_diag(ScanBuffers25& z,int m,int n,int k,int dev,
     }
     const char* replay_names[5]={"plane_anchor_carry","mask_build","candidate_enum_loop","residue46_arithmetic","finalize_rounding"};
     uint64_t replay_sum=0;for(int s=8;s<13;++s)replay_sum+=med[s];
-    std::printf("[PIPELINE_REPLAY_PROFILE] device=%d parent_replay_p50_cycles=%llu substage_sum_p50_cycles=%llu substage_to_parent_pct=%.2f\n",
+    std::printf("[PIPELINE_REPLAY_PROFILE] device=%d parent_replay_p50_cycles=%llu substage_sum_p50_cycles=%llu substage_to_parent_pct=%.2f independent_quantiles=1\n",
         dev,(unsigned long long)med[4],(unsigned long long)replay_sum,med[4]?100.0*double(replay_sum)/double(med[4]):0.0);
+    // Compare parent and nested clocks on the same thread before CTA reduction.
+    std::vector<uint64_t> replay_ratio_cta(blocks);uint64_t nested_gt_parent_threads=0;
+    for(int b=0;b<blocks;++b){
+        uint64_t worst_ratio_bp=0;
+        for(int t=0;t<threads;++t){
+            size_t base=(size_t(b)*threads+t)*stages;
+            uint64_t parent=raw[base+4];
+            uint64_t nested=uint64_t(raw[base+8])+raw[base+9]+raw[base+10]+raw[base+11]+raw[base+12];
+            if(nested>parent)++nested_gt_parent_threads;
+            uint64_t ratio_bp=parent?(nested*10000ull+parent/2)/parent:(nested?~uint64_t(0):0);
+            worst_ratio_bp=std::max(worst_ratio_bp,ratio_bp);
+        }
+        replay_ratio_cta[b]=worst_ratio_bp;
+    }
+    std::sort(replay_ratio_cta.begin(),replay_ratio_cta.end());
+    auto rq=[&](unsigned p){return replay_ratio_cta[(replay_ratio_cta.size()-1)*p/100];};
+    std::printf("[PIPELINE_REPLAY_CONSISTENCY] device=%d cta_worst_thread_ratio_p50_pct=%.2f p99_pct=%.2f max_pct=%.2f nested_gt_parent_threads=%llu status=%s\n",
+        dev,double(rq(50))/100.0,double(rq(99))/100.0,double(replay_ratio_cta.back())/100.0,
+        (unsigned long long)nested_gt_parent_threads,nested_gt_parent_threads?"WARN":"PASS");
     for(int s=0;s<5;++s){
         int i=s+8;
         std::printf("[PIPELINE_REPLAY_STAGE] device=%d name=%s cta_p50_cycles=%llu cta_p90_cycles=%llu cta_p99_cycles=%llu cta_max_cycles=%llu share_of_replay_substage_sum_pct=%.2f\n",

@@ -75,3 +75,5 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 | V54 SCAN32 pipeline diagnostic | CONTROL_ONLY / instrumentation; no new arithmetic | A07,A09,E01,E02 | APPROVE_FOR_MEASUREMENT | [V54 pipeline diagnostic](algorithm-proposals/V54-scan32-pipeline.md) |
 
 | V55 Replay46 internal profile | CONTROL_ONLY / five-stage clock64 instrumentation; no arithmetic change | A09, V54 | APPROVE_FOR_MEASUREMENT | [V55 Replay46 profile](algorithm-proposals/V55-replay46-internal-profile.md) |
+
+| V55.1 Replay46 sampled-timing correction | CONTROL_ONLY / diagnostic bug fix; no arithmetic change | V55 | APPROVE_FOR_MEASUREMENT | [V55.1 timing correction](../experiments/fp8/V55.1.md) |

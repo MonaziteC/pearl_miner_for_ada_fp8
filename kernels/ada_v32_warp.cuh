@@ -187,6 +187,20 @@ template<int MODE,bool PROFILE,bool DIAG=false> HD inline uint32_t replay32(
     return finish_window(sum+aligned(ct,anchor),anchor);
 #endif
 }
+
+// V55.1: nested Replay46 clocks run only on the same sampled K32 iterations
+// as the parent replay timer. Unsampled iterations use the uninstrumented
+// specialization, avoiding clock64 work on the other 15/16 iterations.
+template<int MODE,bool PROFILE,bool DIAG>
+HD inline uint32_t replay32_sampled(const uint8_t* a,const uint8_t* b,
+ const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,WarpStats32& st,
+ bool sample,uint32_t* replay_diag){
+    if constexpr(DIAG){
+        if(sample)return replay32<MODE,PROFILE,true>(a,b,ap,bp,prev,raw,st,replay_diag);
+    }
+    return replay32<MODE,PROFILE,false>(a,b,ap,bp,prev,raw,st,nullptr);
+}
+
 template<bool COMPACT> struct SharedMeta32;
 template<> struct SharedMeta32<false>{ExpPlanes p;int lo,hi;};
 template<> struct SharedMeta32<true>{ExpPlanes p;};
@@ -404,8 +418,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                             br1=b+size_t(c0+col1-AR)*k+32*s;
                         }
                         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
-                        prev[j][q]=replay32<MODE,PROFILE,PIPELINE_DIAG>(ar,br0,meta[row].p,meta[col0].p,prev[j][q],value0,local_stats,&diag_cycles[8]);
-                        prev[j+1][q]=replay32<MODE,PROFILE,PIPELINE_DIAG>(ar,br1,meta[row].p,meta[col1].p,prev[j+1][q],value1,local_stats,&diag_cycles[8]);
+                        prev[j][q]=replay32_sampled<MODE,PROFILE,PIPELINE_DIAG>(ar,br0,meta[row].p,meta[col0].p,prev[j][q],value0,local_stats,diag_sample,&diag_cycles[8]);
+                        prev[j+1][q]=replay32_sampled<MODE,PROFILE,PIPELINE_DIAG>(ar,br1,meta[row].p,meta[col1].p,prev[j+1][q],value1,local_stats,diag_sample,&diag_cycles[8]);
                         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[4]+=uint32_t(clock64())-diag_clock;
                     }
                 }
@@ -433,7 +447,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                         const uint8_t *ar,*br;
                         if constexpr(RAW){ar=src[row];br=src[col];}
                         else{ar=a+size_t(r0+row)*k+32*s;br=b+size_t(c0+col-AR)*k+32*s;}
-                        prev[j][q]=replay32<MODE,PROFILE,PIPELINE_DIAG>(ar,br,meta[row].p,meta[col].p,prev[j][q],raw[q],local_stats,&diag_cycles[8]);
+                        prev[j][q]=replay32_sampled<MODE,PROFILE,PIPELINE_DIAG>(ar,br,meta[row].p,meta[col].p,prev[j][q],raw[q],local_stats,diag_sample,&diag_cycles[8]);
                     }
                 }
             }
@@ -463,7 +477,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             if (RAW){ar=src[wr*16+row];br=src[AR+wc*32+col];}
             const Meta15& aa=meta[wr*16+row];const Meta15& bb=meta[AR+wc*32+col];
             int64_t value=SPLIT32?int64_t(low28[j][q])+4096ll*high28[j][q]:raw[j][q];
-            prev[j][q]=replay32<MODE,PROFILE,PIPELINE_DIAG>(ar,br,aa.p,bb.p,prev[j][q],value,local_stats,&diag_cycles[8]);
+            prev[j][q]=replay32_sampled<MODE,PROFILE,PIPELINE_DIAG>(ar,br,aa.p,bb.p,prev[j][q],value,local_stats,diag_sample,&diag_cycles[8]);
         }
         }
         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
