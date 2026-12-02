@@ -125,6 +125,7 @@ template<int R,int C> __global__ void ada_scan52_lattice(
         auto af=adj_a8(&src[wr*16+g][4*t],32);
         auto a0=adj_a8(&enc[0][wr*16+g][4*t],32);
         auto a1=adj_a8(&enc[1][wr*16+g][4*t],32);
+        auto a2=adj_a8(&enc[2][wr*16+g][4*t],32);
 #pragma unroll
         for(int j=0;j<4;++j){
             int bc=AR+wc*32+j*8;
