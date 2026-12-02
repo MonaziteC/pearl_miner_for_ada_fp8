@@ -211,3 +211,5 @@ jobs:
           name: Pearl-Ada-FP8-Payload-V054-Windows
           path: build/payload-dist/*
           if-no-files-found: error
+
+# V54 branch uses this established workflow path so the payload-only build is discoverable from the default workflow catalog.
