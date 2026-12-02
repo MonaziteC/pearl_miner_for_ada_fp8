@@ -74,7 +74,7 @@ jobs:
           "version=$env:ImageVersion" >> $env:GITHUB_OUTPUT
       - name: Generate canonical device helpers
         run: python experiments/fp8/gen_scan_common32.py
-      - name: Restore exact CUDA executable and static diagnostic reports
+      - name: Restore exact CUDA payload DLL, host adapter and static diagnostic reports
         id: engine
         uses: actions/cache@v4
         with:
@@ -82,7 +82,7 @@ jobs:
             build/fp8-engine.exe
             build/fp8-payload.dll
             build/diagnostics
-          key: prl-engine-v42-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('experiments/fp8/**','experiments/v4bridge/*.cuh','experiments/v4bridge/dump-sass32.py','kernels/**','.github/workflows/official-v4-benchmark.yml') }}
+          key: prl-engine-v42-v2-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('experiments/fp8/**','experiments/v4bridge/*.cuh','experiments/v4bridge/dump-sass32.py','kernels/**') }}
       - name: Restore exact original native object
         id: native
         if: steps.engine.outputs.cache-hit != 'true'
@@ -328,14 +328,18 @@ jobs:
           $log = Get-ChildItem dist/logs -Recurse -Filter pearl-v4-test.log | Select-Object -First 1
           if (-not $log) { throw 'Launcher did not create log' }
           if (-not (Select-String -Path $log.FullName -SimpleMatch '[FINAL] PASS')) { throw 'Launcher log missing PASS' }
-          Remove-Item dist/logs -Recurse -Force
-          Remove-Item dist/fp8-payload.dll -ErrorAction Stop
-          Remove-Item dist/payload-manifest.json -ErrorAction Stop
-          Remove-Item dist/SHA256SUMS.txt -ErrorAction Stop
+          New-Item -ItemType Directory -Force software-dist | Out-Null
+          $omit = @("fp8-payload.dll","payload-manifest.json","SHA256SUMS.txt","logs")
+          Get-ChildItem dist -Force | Where-Object { $_.Name -notin $omit } | ForEach-Object {
+            Copy-Item $_.FullName -Destination software-dist -Recurse -Force
+          }
+          if (Test-Path software-dist/fp8-payload.dll) { throw "Algorithm payload leaked into software archive" }
+          if (!(Test-Path software-dist/fp8-engine.exe)) { throw "Stable host adapter missing from software archive" }
+          Get-ChildItem software-dist -Recurse -File | Sort-Object Length -Descending | ForEach-Object { Write-Host ('[SOFTWARE42] {0} {1}' -f $_.Length,$_.FullName) }
       - uses: actions/upload-artifact@v4
         with:
           name: Pearl-V4-Software-V042-Windows
-          path: dist/
+          path: software-dist/
           if-no-files-found: error
   verifier-windows:
     runs-on: windows-2022
