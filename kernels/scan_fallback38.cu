@@ -23,6 +23,10 @@ const void* scan_lookup_32(const char* name){
     if(!std::strcmp(name,"ada_scan32<4,2,13,false,3>"))return reinterpret_cast<const void*>(ada_scan32<4,2,13,false,3>);
     if(!std::strcmp(name,"ada_scan32<4,2,13,false,1>"))return reinterpret_cast<const void*>(ada_scan32<4,2,13,false,1>);
     if(!std::strcmp(name,"ada_scan32<4,2,16,false,6>"))return reinterpret_cast<const void*>(ada_scan32<4,2,16,false,6>);
+    if(!std::strcmp(name,"ada_scan32<4,2,16,false,7>"))return reinterpret_cast<const void*>(ada_scan32<4,2,16,false,7>);
+    if(!std::strcmp(name,"ada_scan32<4,2,16,false,3>"))return reinterpret_cast<const void*>(ada_scan32<4,2,16,false,3>);
+    if(!std::strcmp(name,"ada_scan32<4,2,16,false,5>"))return reinterpret_cast<const void*>(ada_scan32<4,2,16,false,5>);
+    if(!std::strcmp(name,"ada_scan32<4,2,16,false,1>"))return reinterpret_cast<const void*>(ada_scan32<4,2,16,false,1>);
     if(!std::strcmp(name,"ada_scan32<4,2,11,false>"))return reinterpret_cast<const void*>(ada_scan32<4,2,11,false>);
     if(!std::strcmp(name,"ada_scan32<4,2,12,false>"))return reinterpret_cast<const void*>(ada_scan32<4,2,12,false>);
     return nullptr;
