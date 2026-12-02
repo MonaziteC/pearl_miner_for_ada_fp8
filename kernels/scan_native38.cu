@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: ISC
-// V50: native FP8 lattice CRT2 + exact per-group fallback. Old native variants removed.
+// V51 payload: native SM89 FP8 lattice CRT2 + exact per-group fallback.
 #include "scan_common.cuh"
 template<int P> __device__ __forceinline__ int digit39(int x){
     int r=x%P;return r>P/2?r-P:r<-P/2?r+P:r;
@@ -29,7 +29,7 @@ __device__ __forceinline__ void mma39(const AFrag& a,const BFrag& b,float* d){
       : "+f"(d[0]),"+f"(d[1]),"+f"(d[2]),"+f"(d[3])
       : "r"(a.v[0]),"r"(a.v[1]),"r"(a.v[2]),"r"(a.v[3]),"r"(b.v[0]),"r"(b.v[1]));
 }
-// V50 lattice fast path.  All finite E4M3 operands are integers in 2^-9 units.
+// V51 lattice fast path.  All finite E4M3 operands are integers in 2^-9 units.
 // P=max unnormalized product exponent, h=BW anchor-7. Choose j=max(P,h,0).
 // Each nonzero raw product has factor 2^(ea+eb-2); the exponent-plane
 // comparator proves that 2^j divides EVERY product, so no BW term truncation
