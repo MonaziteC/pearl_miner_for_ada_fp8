@@ -1,4 +1,5 @@
 name: Pearl Ada SCAN32 Payload V50
+# V50 payload build: arithmetic candidates plus the production CUDA stream sweep.
 on:
   push:
     branches: [v50-scan32]
