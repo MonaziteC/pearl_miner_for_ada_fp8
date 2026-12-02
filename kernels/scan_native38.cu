@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: ISC
-// V51 payload: native SM89 FP8 lattice CRT2 + exact per-group fallback.
+// V51: first compiled native SM89 FP8 lattice CRT2 candidate; exact per-group fallback is mandatory.
 #include "scan_common.cuh"
 template<int P> __device__ __forceinline__ int digit39(int x){
     int r=x%P;return r>P/2?r-P:r<-P/2?r+P:r;
