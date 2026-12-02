@@ -199,11 +199,13 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                 uint32_t x=factor_load4((arow?a:b)+size_t(idx)*k+s*32+4*part);
                 // B side packed once per authenticated B generation. AR is a
                 // multiple of 16: all 4 row subgroups in a warp take same branch.
-                if(HYBRID&&!arow){
-                    for(int p=0;p<5;++p)*reinterpret_cast<uint32_t*>(&enc[p][row][4*part])=factor_load4(bd+((size_t(s)*5+p)*n+idx)*32+4*part);
-                    if(!part)meta[row]=bm[size_t(s)*n+idx];
-                    if constexpr(RAW)*reinterpret_cast<uint32_t*>(&src[row][4*part])=x;
-                    continue;
+                if constexpr(HYBRID){
+                    if(!arow){
+                        for(int p=0;p<5;++p)*reinterpret_cast<uint32_t*>(&enc[p][row][4*part])=factor_load4(bd+((size_t(s)*5+p)*n+idx)*32+4*part);
+                        if(!part)meta[row]=bm[size_t(s)*n+idx];
+                        if constexpr(RAW)*reinterpret_cast<uint32_t*>(&src[row][4*part])=x;
+                        continue;
+                    }
                 }
                 uint64_t v[4];
 #pragma unroll
@@ -266,7 +268,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                     meta[row].hi=(ar?am:bm)[size_t(s)*(ar?m:n)+idx].hi;
                 }
             }
-            if (RAW){for(int i=threadIdx.x;i<ROWS*8;i+=W*32){
+            if constexpr(RAW){for(int i=threadIdx.x;i<ROWS*8;i+=W*32){
                 int row=i/8,part=i%8;bool ar=row<AR;int idx=ar?r0+row:c0+row-AR;
                 *reinterpret_cast<uint32_t*>(&src[row][4*part])=factor_load4((ar?a:b)+size_t(idx)*k+32*s+4*part);
             }}
