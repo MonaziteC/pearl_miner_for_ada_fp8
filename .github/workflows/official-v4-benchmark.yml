@@ -311,13 +311,13 @@ jobs:
           Copy-Item experiments/v4bridge/LOCAL23.md dist/README.txt
           Copy-Item experiments/v4bridge/profile-v38.ps1 dist/profile-v38.ps1
           @"
-V42 SPLIT PACKAGE
-1. Extract the Software archive.
-2. Extract the separate Algorithm Payload archive into the same directory.
-3. Keep fp8-payload.dll beside fp8-engine.exe; do not rename it.
-4. Run Pearl-V4-Test.exe. To inspect the loaded algorithm, run fp8-engine.exe --payload-info.
-The software host uses payload ABI 1 and accepts future ABI-1 algorithm payload updates.
-"@ | Set-Content dist/PAYLOAD-INSTALL.txt -Encoding utf8
+          V42 SPLIT PACKAGE
+          1. Extract the Software archive.
+          2. Extract the separate Algorithm Payload archive into the same directory.
+          3. Keep fp8-payload.dll beside fp8-engine.exe; do not rename it.
+          4. Run Pearl-V4-Test.exe. To inspect the loaded algorithm, run fp8-engine.exe --payload-info.
+          The software host uses payload ABI 1 and accepts future ABI-1 algorithm payload updates.
+          "@ | Set-Content dist/PAYLOAD-INSTALL.txt -Encoding utf8
       - name: Smoke-test packaged double-click launcher
         shell: pwsh
         run: |
@@ -330,6 +330,8 @@ The software host uses payload ABI 1 and accepts future ABI-1 algorithm payload 
           if (-not (Select-String -Path $log.FullName -SimpleMatch '[FINAL] PASS')) { throw 'Launcher log missing PASS' }
           Remove-Item dist/logs -Recurse -Force
           Remove-Item dist/fp8-payload.dll -ErrorAction Stop
+          Remove-Item dist/payload-manifest.json -ErrorAction Stop
+          Remove-Item dist/SHA256SUMS.txt -ErrorAction Stop
       - uses: actions/upload-artifact@v4
         with:
           name: Pearl-V4-Software-V042-Windows
