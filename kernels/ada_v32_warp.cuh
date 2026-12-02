@@ -162,13 +162,18 @@ template<bool COMPACT> struct SharedMeta32;
 template<> struct SharedMeta32<false>{ExpPlanes p;int lo,hi;};
 template<> struct SharedMeta32<true>{ExpPlanes p;};
 
-template<int R,int C,int MODE,bool PROFILE=false>
+// CONFIG bits isolate V47 resource changes without changing the arithmetic mode:
+// bit 0 = compact shared metadata; bit 1 = retain raw bytes in shared memory;
+// bit 2 = stage the LUT in shared memory instead of using __ldg().
+template<int R,int C,int MODE,bool PROFILE=false,int CONFIG=-1>
 __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
  const Meta15* am,const Meta15* bm,const uint64_t* lut,int m,int n,int k,
  const uint32_t* key,const uint32_t* bound,uint32_t* count,uint32_t* hits,uint32_t* digests,WarpStats32* stats){
     constexpr int B=64;
-    constexpr bool FUSED=true,COMPACT_META=(MODE>=16),RAW=!COMPACT_META,
-        SHARED_LUT=!COMPACT_META,BOUNDS=false,
+    constexpr int RESOURCE_CONFIG=(CONFIG<0)?(MODE>=16?1:6):CONFIG;
+    static_assert(RESOURCE_CONFIG>=0&&RESOURCE_CONFIG<=7,"invalid SCAN32 resource config");
+    constexpr bool FUSED=true,COMPACT_META=(RESOURCE_CONFIG&1)!=0,RAW=(RESOURCE_CONFIG&2)!=0,
+        SHARED_LUT=(RESOURCE_CONFIG&4)!=0,BOUNDS=false,
         MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17),
         HYBRID=false,SPLIT32=(MODE==11||MODE==12);
     WarpStats32 local_stats{};
