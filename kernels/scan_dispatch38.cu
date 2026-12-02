@@ -16,6 +16,10 @@ template<class... T> static void scan_launch32(const void* fn,dim3 grid,dim3 blo
     auto v=std::make_tuple(scan_arg32(args)...);
     std::apply([&](auto&... a){void* ptrs[]={static_cast<void*>(&a)...};ck(cudaLaunchKernel(fn,grid,block,ptrs,0,nullptr));},v);
 }
+template<class... T> static void scan_launch32_on(const void* fn,dim3 grid,dim3 block,cudaStream_t stream,T... args){
+    auto v=std::make_tuple(scan_arg32(args)...);
+    std::apply([&](auto&... a){void* ptrs[]={static_cast<void*>(&a)...};ck(cudaLaunchKernel(fn,grid,block,ptrs,0,stream));},v);
+}
 template<int B> static bool weight_gate28(const std::vector<uint8_t>& lut){
     int maxabs=0;for(auto x:lut)maxabs=std::max(maxabs,std::abs(signbyte14(x)));
     int64_t dotbound=int64_t(32)*maxabs*maxabs,lo=0,hi=0;
