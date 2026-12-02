@@ -49,7 +49,7 @@ run([cu, "--version"])
 if nd:
     run([nd, "--version"])
 
-# On Windows the PE executable may fail extraction despite successful link.
+# On Windows the linked CUDA payload DLL may fail extraction despite successful link.
 # Try the executable first, then inspect the exact linked objects individually.
 objects = [build / (name + ".obj") for name in ("driver38","dispatch38","fallback38","native38","f780")]
 def has_sass(s):
@@ -58,7 +58,7 @@ def has_res(s):
     return bool(re.search(r"(REG:|REGISTERS|Resource usage|Function\s)",s,re.I))
 
 def collect(flag, filename, valid):
-    rc, s = run([cu, flag, build / "fp8-engine.exe"], out / ("exe-" + filename))
+    rc, s = run([cu, flag, build / "fp8-payload.dll"], out / ("payload-" + filename))
     if rc == 0 and valid(s):
         (out / filename).write_text(s, encoding="utf-8")
         return "executable", []

@@ -37,7 +37,10 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     std::printf("[SCAN_CPU_GATE] M=%d N=%d K=%d tiles=%d samples=%d word_bad=%d %s\n",m,n,k,tiles,cpu_samples,bad,cpu_samples?(bad?"FAIL":"PASS"):"SKIP_REDUNDANT_CPU_GPU_GATE_RETAINED");
     if(bad)return 4;
     if(cpu)return cpu_gate32(a,b,m,n,k)&&weight_gate28<64>(toom_table14<64>())?0:4;
-    if(calibration)std::printf("[V41_RELEASE] exact_fallbacks=2 native_grid_candidates=3 legacy_cuda_objects=0 direct_h_crt3=1\n");
+    if(calibration){
+        std::printf("[V41_RELEASE] exact_fallbacks=2 native_grid_candidates=3 legacy_cuda_objects=0 direct_h_crt3=1\n");
+        std::printf("[V42_RELEASE] adaptive_cta_layouts=3 arithmetic=V41_exact_h_crt3 prepack=resident exact_digest_gate=all_tiles auto_select=1\n");
+    }
     int dc=0,tested=0;ck(cudaGetDeviceCount(&dc));bool fail=false;bool single=selected>=0&&mode!="AUTO";
     std::vector<uint32_t> cross;
     static const auto pk64=v4_pack18(toom_table14<64>());
@@ -94,7 +97,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
         };
         auto test=[&](const char* name,auto&& prep,auto&& scan,bool fused=false){
             if(single&&mode!=name)return;
-            bool experimental=std::string(name).rfind("SCAN39_",0)==0||std::string(name).rfind("SCAN40_",0)==0||std::string(name).rfind("SCAN41_",0)==0;
+            bool experimental=std::string(name).rfind("SCAN39_",0)==0||std::string(name).rfind("SCAN40_",0)==0||std::string(name).rfind("SCAN41_",0)==0||std::string(name).rfind("SCAN42_",0)==0;
             try{
             auto run=[&](bool validation){ck(cudaMemsetAsync(count.p,0,4));scan(validation?dig.p:nullptr);ck(cudaGetLastError());};
             ck(cudaMemsetAsync(dig.p,0xff,size_t(tiles)*8*sizeof(uint32_t)));
@@ -114,14 +117,19 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
             if(!bestdig.empty()&&got!=bestdig)++errors;
             if(!cross.empty()&&got!=cross)++errors;
             std::printf("[SCAN_GATE] device=%d backend=%s digest_samples=%d deferred_samples=%d all_tiles=%d hits=%u mismatch=%d %s\n",dev,name,deferred?0:ns,deferred?ns:0,tiles,c,errors,errors?"FAIL":"PASS");
-            if(std::string(name).rfind("SCAN41_",0)==0){uint32_t fb=0;ck(cudaMemcpy(&fb,z.fallback41.p,4,cudaMemcpyDeviceToHost));std::printf("[NATIVE41_FALLBACK] backend=%s groups=%u total_groups=%llu conditional_model=F13_K16\n",name,fb,(unsigned long long)m*n*(k/32));}
+            if(std::string(name).rfind("SCAN41_",0)==0||std::string(name).rfind("SCAN42_",0)==0){
+                uint32_t fb=0;ck(cudaMemcpy(&fb,z.fallback41.p,4,cudaMemcpyDeviceToHost));
+                const char* tag=std::string(name).rfind("SCAN42_",0)==0?"NATIVE42":"NATIVE41";
+                std::printf("[%s_FALLBACK] backend=%s groups=%u total_groups=%llu conditional_model=F13_K16\n",tag,name,fb,(unsigned long long)m*n*(k/32));
+            }
             if(experimental&&!bestdig.empty()){
                 unsigned mismatch_tiles=0,mismatch_words=0;
                 for(int id=0;id<tiles;++id){
                     unsigned badwords=0;for(int j=0;j<8;++j)badwords+=got[size_t(id)*8+j]!=bestdig[size_t(id)*8+j];
                     mismatch_tiles+=badwords!=0;mismatch_words+=badwords;
                 }
-                std::printf("[NATIVE41_DIGEST] backend=%s checked_tiles=%d bad_tiles=%u bad_words=%u\n",name,tiles,mismatch_tiles,mismatch_words);
+                const char* tag=std::string(name).rfind("SCAN42_",0)==0?"NATIVE42":"NATIVE41";
+                std::printf("[%s_DIGEST] backend=%s checked_tiles=%d bad_tiles=%u bad_words=%u\n",tag,name,tiles,mismatch_tiles,mismatch_words);
             }
             if(experimental&&(errors||(calibration&&bestdig.empty()))){
                 float gp=measure([&](){run(true);});
@@ -162,6 +170,15 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
                 test("SCAN41_FP8_H_CRT3_PREPACK",[&](){pack41(da.p,z.pa41->p,asize);if(!reuse_b)pack41(db.p,z.pb41->p,bsize);},
                   [&](uint32_t* d){ck(cudaMemsetAsync(z.fallback41.p,0,4));scan_launch32(scan_ref32("ada_scan41_h<4,2>"),(m/64)*(n/64),256,da.p,db.p,z.pa41->p,z.pb41->p,m,n,k,dk.p,dt.p,count.p,hits.p,d,z.fallback41.p);ck(cudaGetLastError());});
             }
+            // V42: same V41 FP8+CRT3 arithmetic, smaller CTA shapes. The all-tile digest gate
+            // rejects any layout that changes a single output; AUTO keeps the fastest valid layout.
+            auto prep42=[&](){z.ensure41(asize,bsize);pack41(da.p,z.pa41->p,asize);if(!reuse_b)pack41(db.p,z.pb41->p,bsize);};
+            if(eligible("SCAN42_FP8_H_CRT3_PREPACK_4x1",scan_ref32("ada_scan42_h<4,1>"),128))
+                test("SCAN42_FP8_H_CRT3_PREPACK_4x1",prep42,[&](uint32_t* d){ck(cudaMemsetAsync(z.fallback41.p,0,4));scan_launch32(scan_ref32("ada_scan42_h<4,1>"),(m/64)*(n/32),128,da.p,db.p,z.pa41->p,z.pb41->p,m,n,k,dk.p,dt.p,count.p,hits.p,d,z.fallback41.p);ck(cudaGetLastError());});
+            if(eligible("SCAN42_FP8_H_CRT3_PREPACK_2x2",scan_ref32("ada_scan42_h<2,2>"),128))
+                test("SCAN42_FP8_H_CRT3_PREPACK_2x2",prep42,[&](uint32_t* d){ck(cudaMemsetAsync(z.fallback41.p,0,4));scan_launch32(scan_ref32("ada_scan42_h<2,2>"),(m/32)*(n/64),128,da.p,db.p,z.pa41->p,z.pb41->p,m,n,k,dk.p,dt.p,count.p,hits.p,d,z.fallback41.p);ck(cudaGetLastError());});
+            if(eligible("SCAN42_FP8_H_CRT3_PREPACK_2x1",scan_ref32("ada_scan42_h<2,1>"),64))
+                test("SCAN42_FP8_H_CRT3_PREPACK_2x1",prep42,[&](uint32_t* d){ck(cudaMemsetAsync(z.fallback41.p,0,4));scan_launch32(scan_ref32("ada_scan42_h<2,1>"),(m/32)*(n/32),64,da.p,db.p,z.pa41->p,z.pb41->p,m,n,k,dk.p,dt.p,count.p,hits.p,d,z.fallback41.p);ck(cudaGetLastError());});
             if(single&&eligible("SCAN39_FP8_GRID257",scan_ref32("ada_scan39_grid<4,2,1>"),256))test("SCAN39_FP8_GRID257",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan39_grid<4,2,1>"),(m/64)*(n/64),256,da.p,db.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},true);
             if(single&&eligible("SCAN39_FP8_GRID255",scan_ref32("ada_scan39_grid<4,2,2>"),256))test("SCAN39_FP8_GRID255",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan39_grid<4,2,2>"),(m/64)*(n/64),256,da.p,db.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},true);
             if(single&&eligible("SCAN39_FP8_GRID253_4x1",scan_ref32("ada_scan39_grid<4,1,0>"),128))test("SCAN39_FP8_GRID253_4x1",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan39_grid<4,1,0>"),(m/64)*(n/32),128,da.p,db.p,m,n,k,dk.p,dt.p,count.p,hits.p,d);ck(cudaGetLastError());},true);
@@ -228,7 +245,7 @@ int queue_batch28(const std::vector<std::pair<unsigned,std::string>>& batch,cons
         for(int i=0;i<8;++i)slots.push_back(std::make_unique<BatchSlot28>(tiles));
     }
     auto& z=*cache;
-    if(mode=="SCAN41_FP8_H_CRT3_PREPACK")z.ensure41(asize,bsize);
+    if(mode=="SCAN41_FP8_H_CRT3_PREPACK"||mode.rfind("SCAN42_FP8_H_CRT3_PREPACK_",0)==0)z.ensure41(asize,bsize);
     auto started=std::chrono::steady_clock::now();
     // Read all metadata before enqueuing, so no filesystem or console work
     // occurs between kernel submissions.
@@ -265,6 +282,24 @@ int queue_batch28(const std::vector<std::pair<unsigned,std::string>>& batch,cons
             pack41(ap,z.pa41->p,asize);if(!reuse_b)pack41(bp,z.pb41->p,bsize);
             ck(cudaEventRecord(slot.split.a));
             scan_launch32(scan_ref32("ada_scan41_h<4,2>"),(m/64)*(n/64),256,ap,bp,z.pa41->p,z.pb41->p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,(uint32_t*)nullptr);
+            ck(cudaGetLastError());break;
+        }
+        if(mode=="SCAN42_FP8_H_CRT3_PREPACK_4x1"){
+            pack41(ap,z.pa41->p,asize);if(!reuse_b)pack41(bp,z.pb41->p,bsize);
+            ck(cudaEventRecord(slot.split.a));
+            scan_launch32(scan_ref32("ada_scan42_h<4,1>"),(m/64)*(n/32),128,ap,bp,z.pa41->p,z.pb41->p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,(uint32_t*)nullptr);
+            ck(cudaGetLastError());break;
+        }
+        if(mode=="SCAN42_FP8_H_CRT3_PREPACK_2x2"){
+            pack41(ap,z.pa41->p,asize);if(!reuse_b)pack41(bp,z.pb41->p,bsize);
+            ck(cudaEventRecord(slot.split.a));
+            scan_launch32(scan_ref32("ada_scan42_h<2,2>"),(m/32)*(n/64),128,ap,bp,z.pa41->p,z.pb41->p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,(uint32_t*)nullptr);
+            ck(cudaGetLastError());break;
+        }
+        if(mode=="SCAN42_FP8_H_CRT3_PREPACK_2x1"){
+            pack41(ap,z.pa41->p,asize);if(!reuse_b)pack41(bp,z.pb41->p,bsize);
+            ck(cudaEventRecord(slot.split.a));
+            scan_launch32(scan_ref32("ada_scan42_h<2,1>"),(m/32)*(n/32),64,ap,bp,z.pa41->p,z.pb41->p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,(uint32_t*)nullptr);
             ck(cudaGetLastError());break;
         }
         if(mode=="SCAN39_FP8_GRID257"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan39_grid<4,2,1>"),(m/64)*(n/64),256,ap,bp,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p);ck(cudaGetLastError());break;}

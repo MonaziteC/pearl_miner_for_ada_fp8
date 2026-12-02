@@ -195,7 +195,9 @@ static int gpu_loop26(int dev){
     }return 0;
 }
 
-int main(int argc,char** argv){
+extern "C" __declspec(dllexport) unsigned int pm_payload_abi_version(void){return 1u;}
+extern "C" __declspec(dllexport) unsigned int pm_payload_algorithm_version(void){return 42u;}
+extern "C" __declspec(dllexport) int pm_payload_run(int argc,char** argv){
  std::setvbuf(stdout,nullptr,_IONBF,0);std::setvbuf(stderr,nullptr,_IONBF,0);
  try{
     if(argc==3&&std::string(argv[1])=="--gpu-loop26")return gpu_loop26(std::stoi(argv[2]));

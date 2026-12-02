@@ -136,7 +136,7 @@ static int execute(bool selftest){
     Log log(logfile);
     bool ok=false;
     try{
-        log.line("Pearl V4 Local Miner 0.41 - Ada native FP8 direct-h CRT3 and resident operand prepack");
+        log.line("Pearl V4 Local Miner 0.42 - split ABI payload and adaptive Ada FP8 CTA layouts");
         log.line("[RUN] "+std::string(stamp));
         log.line("[LOG] "+logfile.generic_string());
         if(!fs::is_regular_file("fp8-engine.exe")||!fs::is_regular_file("v4-official.exe")||

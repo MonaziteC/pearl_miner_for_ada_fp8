@@ -379,6 +379,10 @@ template<int R,int C,int MODE> __global__ void ada_scan39_grid(
 
 const void* scan_lookup_38(const char* name){
     if(!std::strcmp(name,"prepack41"))return reinterpret_cast<const void*>(prepack41);
+    // V42: preserve V41 exact arithmetic and sweep smaller CTA layouts to reduce per-CTA resource pressure.
+    if(!std::strcmp(name,"ada_scan42_h<4,1>"))return reinterpret_cast<const void*>(ada_scan41_h<4,1>);
+    if(!std::strcmp(name,"ada_scan42_h<2,2>"))return reinterpret_cast<const void*>(ada_scan41_h<2,2>);
+    if(!std::strcmp(name,"ada_scan42_h<2,1>"))return reinterpret_cast<const void*>(ada_scan41_h<2,1>);
     if(!std::strcmp(name,"ada_scan41_h<4,2>"))return reinterpret_cast<const void*>(ada_scan41_h<4,2>);
     if(!std::strcmp(name,"ada_scan39_grid<4,2,0>"))return reinterpret_cast<const void*>(ada_scan39_grid<4,2,0>);
     if(!std::strcmp(name,"ada_scan39_grid<4,2,1>"))return reinterpret_cast<const void*>(ada_scan39_grid<4,2,1>);
