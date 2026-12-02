@@ -50,10 +50,69 @@ HD inline uint32_t replay13_onehit(const uint8_t* a,const uint8_t* b,
 #endif
 }
 
+// V46: exact low-bit residue directly in fixed-point E4M3 units.
+ // |fixed(x)| = mantissa(x) << max(exp(x)-1,0).
+ // Unsigned modulo-2^32 multiply/shift preserves all discarded low bits.
+HD inline int32_t residue46(uint8_t x,uint8_t y,uint32_t low){
+    unsigned ex=(x>>3)&15u,ey=(y>>3)&15u;
+    unsigned mx=(x&7u)+(ex?8u:0u),my=(y&7u)+(ey?8u:0u);
+    unsigned sh=(ex?ex-1:0)+(ey?ey-1:0);
+    uint32_t z=((mx*my)<<sh)&low;
+    uint32_t neg=0u-uint32_t(((x^y)&128u)!=0);
+    return int32_t((z^neg)-neg);
+}
+HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
+ const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw){
+    uint32_t active=ap.nz&bp.nz;
+    if(!active)return prev;
+    uint32_t pp[5],cb=0;
+#pragma unroll
+    for(int j=0;j<4;++j){
+        uint32_t x=ap.b[j],y=bp.b[j];pp[j]=xor32(x,y,cb);cb=maj32(x,y,cb);
+    }
+    pp[4]=cb;
+    uint32_t top=active;int mx=0;
+#pragma unroll
+    for(int j=4;j>=0;--j){
+        uint32_t z=top&pp[j];bool take=z!=0;top=take?z:top;mx|=int(take)<<j;
+    }
+    Term ct=carry(prev);int anchor=mx-14;
+    if(ct.sig&&ct.exp>anchor)anchor=ct.exp;
+    int sh=anchor-7;int64_t sum;
+    if(sh>0){
+        const int threshold=anchor-5;
+        uint32_t mask=0;
+        if(threshold>30)mask=active;
+        else if(threshold>2){
+            uint32_t lt=0;
+#pragma unroll
+            for(int j=0;j<5;++j)lt=maj32(lt,~pp[j],0u-uint32_t((threshold>>j)&1));
+            mask=lt&active;
+        }
+        uint32_t low=(1u<<sh)-1;int32_t res=0;
+        if(mask){
+            int i=first32(mask);mask&=mask-1;res=residue46(a[i],b[i],low);
+        }
+        while(mask){
+            int i=first32(mask);mask&=mask-1;res+=residue46(a[i],b[i],low);
+        }
+#ifdef __CUDA_ARCH__
+        sum=(raw-res)>>sh;
+#else
+        sum=(raw-res)/(int64_t(1)<<sh);
+#endif
+    }else sum=raw*(int64_t(1)<<(-sh));
+#ifdef __CUDA_ARCH__
+    return finish_normal(sum+aligned(ct,anchor),anchor);
+#else
+    return finish_window(sum+aligned(ct,anchor),anchor);
+#endif
+}
 template<int MODE,bool PROFILE> HD inline uint32_t replay32(
  const uint8_t* a,const uint8_t* b,const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,WarpStats32& st){
+    if constexpr((MODE==13||MODE==14)&&!PROFILE)return replay46(a,b,ap,bp,prev,raw);
     if constexpr((MODE==2||MODE==4||MODE==9||MODE==11)&&!PROFILE)return replay13(a,b,ap,bp,prev,raw);
-    if constexpr((MODE==7||MODE==8||MODE==10||MODE==12)&&!PROFILE)return replay13_onehit(a,b,ap,bp,prev,raw);
+    if constexpr((MODE==7||MODE==8||MODE==10||MODE==12||MODE==15)&&!PROFILE)return replay13_onehit(a,b,ap,bp,prev,raw);
     uint32_t active=ap.nz&bp.nz,pp[5],carrybit=0;
 #pragma unroll
     for(int j=0;j<4;++j){uint32_t x=ap.b[j],y=bp.b[j];pp[j]=xor32(x,y,carrybit);carrybit=maj32(x,y,carrybit);}
@@ -103,7 +162,7 @@ template<int R,int C,int MODE,bool PROFILE=false>
 __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
  const Meta15* am,const Meta15* bm,const uint64_t* lut,int m,int n,int k,
  const uint32_t* key,const uint32_t* bound,uint32_t* count,uint32_t* hits,uint32_t* digests,WarpStats32* stats){
-    constexpr int B=64;constexpr bool FUSED=true,RAW=true,BOUNDS=false,MAD=(MODE==9||MODE==10),HYBRID=false,SPLIT32=(MODE==11||MODE==12);
+    constexpr int B=64;constexpr bool FUSED=true,RAW=true,BOUNDS=false,MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15),HYBRID=false,SPLIT32=(MODE==11||MODE==12);
     WarpStats32 local_stats{};
     constexpr int W=R*C,AR=16*R,BR=32*C,ROWS=AR+BR;
     static_assert(W<=8,"CTA warp count");
@@ -153,9 +212,15 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                     *reinterpret_cast<uint32_t*>(&enc[p][row][4*part])=q;
                     uint32_t mask=p==4?nz:((ex>>p)&nz&0x01010101u);
                     mask=((mask*0x01020408u)>>24)<<(4*part);
-                    mask|=__shfl_xor_sync(0xffffffffu,mask,4,8);
-                    mask|=__shfl_xor_sync(0xffffffffu,mask,2,8);
-                    mask|=__shfl_xor_sync(0xffffffffu,mask,1,8);
+                    if constexpr(MODE==14||MODE==15){
+                        // Each eight-lane subgroup owns one complete K32 row.
+                        // The four disjoint member masks reduce independently.
+                        mask=__reduce_or_sync(0xffu<<(8*sub),mask);
+                    }else{
+                        mask|=__shfl_xor_sync(0xffffffffu,mask,4,8);
+                        mask|=__shfl_xor_sync(0xffffffffu,mask,2,8);
+                        mask|=__shfl_xor_sync(0xffffffffu,mask,1,8);
+                    }
                     if(!part){if(p==4)meta[row].p.nz=mask;else meta[row].p.b[p]=mask;}
                 }
                 if(BOUNDS&&!part){
@@ -190,8 +255,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             }}
         }
         __syncthreads();
-        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12){
-            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12){
+        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15){
+            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15){
 #pragma unroll
                 for(int j=0;j<4;j+=2){
                     int64_t raw[2][4]={};
@@ -353,5 +418,6 @@ bool cpu_gate32(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,int 
     return gate_mode32<4>(a,b,m,n,k)&&gate_mode32<5>(a,b,m,n,k)
         &&gate_mode32<8>(a,b,m,n,k)&&gate_mode32<9>(a,b,m,n,k)
         &&gate_mode32<10>(a,b,m,n,k)&&gate_mode32<11>(a,b,m,n,k)
-        &&gate_mode32<12>(a,b,m,n,k);
+        &&gate_mode32<12>(a,b,m,n,k)&&gate_mode32<13>(a,b,m,n,k)
+        &&gate_mode32<14>(a,b,m,n,k)&&gate_mode32<15>(a,b,m,n,k);
 }
