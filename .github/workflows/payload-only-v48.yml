@@ -198,6 +198,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-FP8-Payload-V047-Windows
+          name: Pearl-Ada-FP8-Payload-V048-Windows
           path: build/payload-dist/*
           if-no-files-found: error
