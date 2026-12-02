@@ -195,7 +195,7 @@ jobs:
             payload_abi = 1
             target = "NVIDIA Ada SM89"
             arithmetic = "SCAN32 exact Toom64; paired MODE18 radix-4096 split32 and MODE19 dual MAD.WIDE replay46 candidates; production CUDA stream sweep 1/2/4/8"
-            baseline = "SCAN32_4x2_CHUNK2_ONEHIT_MAD (retained production control; AUTO may select any valid winner)"
+            baseline = "SCAN32_4x2_CHUNK2_ONEHIT_MAD and SCAN32_4x2_CHUNK2_RESIDUE retained controls; AUTO selects the fastest valid winner"
             candidates = @("SCAN32_4x2_CHUNK2_ONEHIT_MAD","SCAN32_4x2_CHUNK2_RESIDUE","SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR","SCAN32_4x2_V50_DUAL_MAD_RESIDUE_PAIR")
             exactness_gate = "512-chain CPU replay gates, exhaustive split32 finite-pair bounds, all-output-tile digest/hit-set comparison, and production 1/2/4/8 stream measurements"
             source_commit = $env:GITHUB_SHA
