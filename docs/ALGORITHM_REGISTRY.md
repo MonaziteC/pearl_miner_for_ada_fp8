@@ -79,3 +79,5 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 | V55.1 Replay46 sampled-timing correction | CONTROL_ONLY / diagnostic bug fix; no arithmetic change | V55 | APPROVE_FOR_MEASUREMENT | [V55.1 timing correction](../experiments/fp8/V55.1.md) |
 
 | V56 Replay46 low-register isolated-stage profile | CONTROL_ONLY / four isolated diagnostic kernels; no arithmetic change | A09, V55.1 | APPROVE_FOR_MEASUREMENT | [V56 low-register Replay46 profile](algorithm-proposals/V56-low-register-replay46.md) |
+
+| V57 One-hit Residue46 | VARIANT / controlled COMBINATION | A09, E01, V50 MODE18 | APPROVE_FOR_TEST | [V57 one-hit Residue46](algorithm-proposals/V57-onehit-residue46.md) |
