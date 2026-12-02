@@ -68,7 +68,26 @@ HD inline uint32_t replay46_clock(){
     return 0u;
 #endif
 }
-template<bool DIAG,int DIAG_STAGE=-1,bool ONEHIT=false> HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
+// V58: exact two-bit prefix selection, with independent high/low/intersection
+// masks. The old lower-bit AND waited for the higher-bit mask selection.
+// Explicit AND3 allows the intersection to issue independently of that selection.
+HD inline uint32_t and3_58(uint32_t a,uint32_t b,uint32_t c){
+#ifdef __CUDA_ARCH__
+    uint32_t r;asm("lop3.b32 %0,%1,%2,%3,0x80;":"=r"(r):"r"(a),"r"(b),"r"(c));return r;
+#else
+    return a&b&c;
+#endif
+}
+HD inline int anchor_pair58(uint32_t& top,uint32_t hi,uint32_t lo){
+    const uint32_t h=top&hi,l=top&lo,hl=and3_58(top,hi,lo);
+    const bool take_hi=h!=0;
+    const uint32_t low_choice=take_hi?hl:l;
+    const bool take_lo=low_choice!=0;
+    const uint32_t high_choice=take_hi?h:top;
+    top=take_lo?low_choice:high_choice;
+    return (int(take_hi)<<1)|int(take_lo);
+}
+template<bool DIAG,int DIAG_STAGE=-1,bool ONEHIT=false,bool PAIRMAX=false> HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
  const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,uint32_t* diag){
     uint32_t plane_start=0,stage_start=0,mask_start=0,finalize_start=0;
     if constexpr(DIAG&&DIAG_STAGE<0)plane_start=replay46_clock();
@@ -84,8 +103,14 @@ template<bool DIAG,int DIAG_STAGE=-1,bool ONEHIT=false> HD inline uint32_t repla
     for(int j=0;j<4;++j){uint32_t x=ap.b[j],y=bp.b[j];pp[j]=xor32(x,y,cb);cb=maj32(x,y,cb);}
     pp[4]=cb;
     uint32_t top=active;int mx=0;
+    if constexpr(PAIRMAX){
+        const int upper=anchor_pair58(top,pp[4],pp[3]);
+        const int middle=anchor_pair58(top,pp[2],pp[1]);
+        mx=(upper<<3)|(middle<<1)|int((top&pp[0])!=0);
+    }else{
 #pragma unroll
-    for(int j=4;j>=0;--j){uint32_t z=top&pp[j];bool take=z!=0;top=take?z:top;mx|=int(take)<<j;}
+        for(int j=4;j>=0;--j){uint32_t z=top&pp[j];bool take=z!=0;top=take?z:top;mx|=int(take)<<j;}
+    }
     Term ct=carry(prev);int anchor=mx-14;
     if(ct.sig&&ct.exp>anchor)anchor=ct.exp;
     int sh=anchor-7;
@@ -164,7 +189,7 @@ template<bool DIAG,int DIAG_STAGE=-1,bool ONEHIT=false> HD inline uint32_t repla
 }
 template<int MODE,bool PROFILE,bool DIAG=false,int DIAG_STAGE=-1> HD inline uint32_t replay32(
  const uint8_t* a,const uint8_t* b,const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,WarpStats32& st,uint32_t* replay_diag){
-    if constexpr((MODE==13||MODE==14||MODE==16||MODE==18||MODE==19||MODE==20)&&!PROFILE){if constexpr(DIAG)return replay46<true,DIAG_STAGE>(a,b,ap,bp,prev,raw,replay_diag);else if constexpr(MODE==20)return replay46<false,-1,true>(a,b,ap,bp,prev,raw,nullptr);else return replay46<false,-1>(a,b,ap,bp,prev,raw,nullptr);}
+    if constexpr((MODE==13||MODE==14||MODE==16||MODE==18||MODE==19||MODE==21)&&!PROFILE){if constexpr(DIAG)return replay46<true,DIAG_STAGE>(a,b,ap,bp,prev,raw,replay_diag);else if constexpr(MODE==21)return replay46<false,-1,false,true>(a,b,ap,bp,prev,raw,nullptr);else return replay46<false,-1>(a,b,ap,bp,prev,raw,nullptr);}
     if constexpr((MODE==2||MODE==4||MODE==9||MODE==11)&&!PROFILE)return replay13(a,b,ap,bp,prev,raw);
     if constexpr((MODE==7||MODE==8||MODE==10||MODE==12||MODE==15||MODE==17)&&!PROFILE)return replay13_onehit(a,b,ap,bp,prev,raw);
     uint32_t active=ap.nz&bp.nz,pp[5],carrybit=0;
@@ -254,8 +279,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
         "isolated Replay46 diagnostics are restricted to V56 MODE18 4x2 CONFIG6");
     constexpr bool FUSED=true,COMPACT_META=(RESOURCE_CONFIG&1)!=0,RAW=(RESOURCE_CONFIG&2)!=0,
         SHARED_LUT=(RESOURCE_CONFIG&4)!=0,BOUNDS=false,
-        MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19||MODE==20),
-        HYBRID=false,SPLIT32=(MODE==11||MODE==12||MODE==18||MODE==20);
+        MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19||MODE==21),
+        HYBRID=false,SPLIT32=(MODE==11||MODE==12||MODE==18||MODE==21);
     WarpStats32 local_stats{};
     uint32_t diag_cycles[13]={},diag_clock=0;
     uint32_t replay_diag_cycles[2]={};
@@ -366,8 +391,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
         }
         __syncthreads();
         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[1]+=uint32_t(clock64())-diag_clock;
-        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19||MODE==20){
-            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==18||MODE==19||MODE==20){
+        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19||MODE==21){
+            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==18||MODE==19||MODE==21){
 #pragma unroll
                 for(int j=0;j<4;j+=2){
                     int64_t raw[2][4]={},raw_odd[2][4]={};
@@ -585,5 +610,5 @@ template<int MODE> static bool gate_mode32(const std::vector<uint8_t>& a,const s
     std::printf("[REPLAY32_CPU_GATE] mode=%d groups=%llu PASS\n",MODE,groups);return true;
 }
 bool cpu_gate32(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,int m,int n,int k){
-    return gate_mode32<4>(a,b,m,n,k)&&gate_mode32<18>(a,b,m,n,k);
+    return gate_mode32<4>(a,b,m,n,k)&&gate_mode32<18>(a,b,m,n,k)&&gate_mode32<21>(a,b,m,n,k);
 }
