@@ -110,9 +110,9 @@ HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
 }
 template<int MODE,bool PROFILE> HD inline uint32_t replay32(
  const uint8_t* a,const uint8_t* b,const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,WarpStats32& st){
-    if constexpr((MODE==13||MODE==14)&&!PROFILE)return replay46(a,b,ap,bp,prev,raw);
+    if constexpr((MODE==13||MODE==14||MODE==16)&&!PROFILE)return replay46(a,b,ap,bp,prev,raw);
     if constexpr((MODE==2||MODE==4||MODE==9||MODE==11)&&!PROFILE)return replay13(a,b,ap,bp,prev,raw);
-    if constexpr((MODE==7||MODE==8||MODE==10||MODE==12||MODE==15)&&!PROFILE)return replay13_onehit(a,b,ap,bp,prev,raw);
+    if constexpr((MODE==7||MODE==8||MODE==10||MODE==12||MODE==15||MODE==17)&&!PROFILE)return replay13_onehit(a,b,ap,bp,prev,raw);
     uint32_t active=ap.nz&bp.nz,pp[5],carrybit=0;
 #pragma unroll
     for(int j=0;j<4;++j){uint32_t x=ap.b[j],y=bp.b[j];pp[j]=xor32(x,y,carrybit);carrybit=maj32(x,y,carrybit);}
@@ -158,18 +158,26 @@ template<int MODE,bool PROFILE> HD inline uint32_t replay32(
     return finish_window(sum+aligned(ct,anchor),anchor);
 #endif
 }
+template<bool COMPACT> struct SharedMeta32;
+template<> struct SharedMeta32<false>{ExpPlanes p;int lo,hi;};
+template<> struct SharedMeta32<true>{ExpPlanes p;};
+
 template<int R,int C,int MODE,bool PROFILE=false>
 __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
  const Meta15* am,const Meta15* bm,const uint64_t* lut,int m,int n,int k,
  const uint32_t* key,const uint32_t* bound,uint32_t* count,uint32_t* hits,uint32_t* digests,WarpStats32* stats){
-    constexpr int B=64;constexpr bool FUSED=true,RAW=true,BOUNDS=false,MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15),HYBRID=false,SPLIT32=(MODE==11||MODE==12);
+    constexpr int B=64;
+    constexpr bool FUSED=true,COMPACT_META=(MODE>=16),RAW=!COMPACT_META,
+        SHARED_LUT=!COMPACT_META,BOUNDS=false,
+        MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17),
+        HYBRID=false,SPLIT32=(MODE==11||MODE==12);
     WarpStats32 local_stats{};
     constexpr int W=R*C,AR=16*R,BR=32*C,ROWS=AR+BR;
     static_assert(W<=8,"CTA warp count");
     __shared__ __align__(16) uint8_t enc[5][ROWS][32];
     __shared__ __align__(16) uint8_t src[RAW?ROWS:1][32];
-    __shared__ Meta15 meta[ROWS];
-    __shared__ uint64_t table[FUSED?256:1];
+    __shared__ SharedMeta32<COMPACT_META> meta[ROWS];
+    __shared__ uint64_t table[SHARED_LUT?256:1];
     int lane=threadIdx.x&31,warp=threadIdx.x/32,g=lane>>2,t=lane&3;
     int nr=m/AR,nc=n/BR;
     int rb=blockIdx.x%nr,cb=blockIdx.x/nr;
@@ -177,7 +185,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
     int tr=r0/16+wr,tc=c0/32+wc,r=16*tr,c=32*tc;
     int ng=k/32;
     if(cb>=nc)return;
-    if (FUSED){
+    if constexpr(SHARED_LUT){
         for(int i=threadIdx.x;i<256;i+=W*32)table[i]=lut[i];
         __syncthreads();
     }
@@ -194,12 +202,15 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                 if(HYBRID&&!arow){
                     for(int p=0;p<5;++p)*reinterpret_cast<uint32_t*>(&enc[p][row][4*part])=factor_load4(bd+((size_t(s)*5+p)*n+idx)*32+4*part);
                     if(!part)meta[row]=bm[size_t(s)*n+idx];
-                    if(RAW)*reinterpret_cast<uint32_t*>(&src[row][4*part])=x;
+                    if constexpr(RAW)*reinterpret_cast<uint32_t*>(&src[row][4*part])=x;
                     continue;
                 }
                 uint64_t v[4];
 #pragma unroll
-                for(int i=0;i<4;++i)v[i]=table[uint8_t(x>>(8*i))];
+                for(int i=0;i<4;++i){
+                    if constexpr(SHARED_LUT)v[i]=table[uint8_t(x>>(8*i))];
+                    else v[i]=__ldg(lut+uint8_t(x>>(8*i)));
+                }
                 uint32_t nz=(((x&0x7f7f7f7fu)+0x7f7f7f7fu)&0x80808080u)>>7;
                 uint32_t ex=(x>>3)&0x0f0f0f0fu;
                 uint32_t en=((ex+0x7f7f7f7fu)&0x80808080u)>>7;
@@ -223,17 +234,19 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                     }
                     if(!part){if(p==4)meta[row].p.nz=mask;else meta[row].p.b[p]=mask;}
                 }
-                if(BOUNDS&&!part){
-                    auto ep=meta[row].p;
-                    uint32_t lo=ep.nz,hi=ep.nz;int mn=0,mx=0;
+                if constexpr(BOUNDS){
+                    if(!part){
+                        auto ep=meta[row].p;
+                        uint32_t lo=ep.nz,hi=ep.nz;int mn=0,mx=0;
 #pragma unroll
-                    for(int bit=3;bit>=0;--bit){
-                        uint32_t z=lo&~ep.b[bit];if(z)lo=z;else{mn|=1<<bit;lo&=ep.b[bit];}
-                        z=hi&ep.b[bit];if(z){mx|=1<<bit;hi=z;}
+                        for(int bit=3;bit>=0;--bit){
+                            uint32_t z=lo&~ep.b[bit];if(z)lo=z;else{mn|=1<<bit;lo&=ep.b[bit];}
+                            z=hi&ep.b[bit];if(z){mx|=1<<bit;hi=z;}
+                        }
+                        if constexpr(!COMPACT_META){meta[row].lo=ep.nz?mn:16;meta[row].hi=mx;}
                     }
-                    meta[row].lo=ep.nz?mn:16;meta[row].hi=mx;
                 }
-                if (RAW){*reinterpret_cast<uint32_t*>(&src[row][4*part])=x;}
+                if constexpr(RAW){*reinterpret_cast<uint32_t*>(&src[row][4*part])=x;}
             }
         }else{
             // Group-major slab encoding. Coalesced dword copy of the
@@ -247,7 +260,11 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             }
             for(int row=threadIdx.x;row<ROWS;row+=W*32){
                 bool ar=row<AR;int idx=ar?r0+row:c0+row-AR;
-                meta[row]=(ar?am:bm)[size_t(s)*(ar?m:n)+idx];
+                meta[row].p=(ar?am:bm)[size_t(s)*(ar?m:n)+idx].p;
+                if constexpr(!COMPACT_META){
+                    meta[row].lo=(ar?am:bm)[size_t(s)*(ar?m:n)+idx].lo;
+                    meta[row].hi=(ar?am:bm)[size_t(s)*(ar?m:n)+idx].hi;
+                }
             }
             if (RAW){for(int i=threadIdx.x;i<ROWS*8;i+=W*32){
                 int row=i/8,part=i%8;bool ar=row<AR;int idx=ar?r0+row:c0+row-AR;
@@ -255,7 +272,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             }}
         }
         __syncthreads();
-        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15){
+        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17){
             if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15){
 #pragma unroll
                 for(int j=0;j<4;j+=2){
@@ -322,12 +339,22 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                         auto af=adj_a8(&enc[p][wr*16+g][4*t],32);
                         auto bf=adj_b8(&enc[p][AR+wc*32+j*8+g][4*t]);int d[4]={};adj_mma8(af,bf,d);
 #pragma unroll
-                        for(int q=0;q<4;++q)raw[q]+=int64_t(d[q])*toom_weight14<64>(p);
+                        for(int q=0;q<4;++q){
+                            int w=toom_weight14<64>(p);
+                            if constexpr(MAD){
+                                int64_t v;
+                                asm("mad.wide.s32 %0,%1,%2,%3;":"=l"(v):"r"(d[q]),"r"(w),"l"(raw[q]));
+                                raw[q]=v;
+                            }else raw[q]+=int64_t(d[q])*w;
+                        }
                     }
 #pragma unroll
                     for(int q=0;q<4;++q){
                         int row=wr*16+g+(q>=2?8:0),col=AR+wc*32+j*8+2*t+(q&1);
-                        prev[j][q]=replay32<MODE,PROFILE>(src[row],src[col],meta[row].p,meta[col].p,prev[j][q],raw[q],local_stats);
+                        const uint8_t *ar,*br;
+                        if constexpr(RAW){ar=src[row];br=src[col];}
+                        else{ar=a+size_t(r0+row)*k+32*s;br=b+size_t(c0+col-AR)*k+32*s;}
+                        prev[j][q]=replay32<MODE,PROFILE>(ar,br,meta[row].p,meta[col].p,prev[j][q],raw[q],local_stats);
                     }
                 }
             }
