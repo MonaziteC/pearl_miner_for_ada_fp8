@@ -1,4 +1,4 @@
-name: Pearl Ada SCAN32 Replay46 Timing Fix Payload V55.1
+name: Pearl Ada SCAN32 Replay46 Low-Register Stage Payload V56
 on:
   push:
     branches: [v55-replay46-profile]
@@ -7,6 +7,8 @@ on:
       - 'experiments/fp8/gen_scan_common32.py'
       - 'experiments/fp8/V55.md'
       - 'experiments/fp8/V55.1.md'
+      - 'experiments/fp8/V56.md'
+      - 'docs/algorithm-proposals/V56-low-register-replay46.md'
       - 'docs/algorithm-proposals/V55-replay46-internal-profile.md'
       - 'experiments/fp8/ncu-scan32-v54.ps1'
       - 'docs/ALGORITHM_REGISTRY.md'
@@ -16,7 +18,7 @@ on:
       - 'experiments/fp8/sass_report32.py'
   workflow_dispatch:
 concurrency:
-  group: pearl-ada-payload-v55-1-${{ github.ref }}
+  group: pearl-ada-payload-v56-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -158,8 +160,8 @@ jobs:
           foreach ($symbol in @("pm_payload_abi_version","pm_payload_algorithm_version","pm_payload_run")) {
             if ($exports -notmatch $symbol) { throw "Missing payload export: $symbol" }
           }
-          Write-Host "[V55.1_DLL] export table PASS"
-          python -c 'import ctypes; d=ctypes.CDLL("build/fp8-payload.dll"); assert d.pm_payload_abi_version()==1 and d.pm_payload_algorithm_version()==55; print("[V55.1_DLL] algorithm=55 diagnostic_revision=55.1 PASS")'
+          Write-Host "[V56_DLL] export table PASS"
+          python -c 'import ctypes; d=ctypes.CDLL("build/fp8-payload.dll"); assert d.pm_payload_abi_version()==1 and d.pm_payload_algorithm_version()==56; print("[V56_DLL] algorithm=56 diagnostic_revision=56.0 PASS")'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Report compiled SCAN32 resources
@@ -179,7 +181,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Pearl-Ada-FP8-SASS-V0551
+          name: Pearl-Ada-FP8-SASS-V056
           path: build/diagnostics/*
           if-no-files-found: warn
 
@@ -188,19 +190,19 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force build/payload-dist | Out-Null
           Copy-Item build/fp8-payload.dll build/payload-dist/fp8-payload.dll
-          Copy-Item experiments/fp8/V55.1.md build/payload-dist/V55.1.md
-          Copy-Item experiments/fp8/ncu-scan32-v54.ps1 build/payload-dist/ncu-scan32-v55.ps1
+          Copy-Item experiments/fp8/V56.md build/payload-dist/V56.md
+          Copy-Item experiments/fp8/ncu-scan32-v54.ps1 build/payload-dist/ncu-scan32-v56.ps1
           $manifest = @{
-            algorithm_version = 55
-            diagnostic_revision = "55.1"
+            algorithm_version = 56
+            diagnostic_revision = "56.0"
             payload_abi = 1
             target = "NVIDIA Ada SM89"
-            arithmetic = "Unchanged production SCAN32 MODE18 Toom64 + Split32 + replay46; diagnostic-only Replay46 clocks gated to the same stride-16 K32 samples as the parent timer"
+            arithmetic = "Unchanged production SCAN32 MODE18 Toom64 + Split32 + replay46; diagnostic-only isolated Replay46 stage kernels with one substage counter plus parent timer, sampled at stride 16"
             baseline = "SCAN32_4x2_CHUNK2"
             candidates = @("SCAN32_4x2_CHUNK2","SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR","F780_NATIVE")
             native_control = "SCAN42_FP8_H_CRT3_PREPACK_2x2 (control only)"
-            diagnostics = @("MODE18 shared LUT","MODE18 load/encode/stage","MODE18 Toom fragment+MMA","MODE18 Split32 accumulation/reconstruction","Replay46 plane/anchor/carry","Replay46 mask build","Replay46 candidate enumeration/loop","Replay46 residue46 arithmetic","Replay46 final normalization","MODE18 inter-K32 barrier","MODE18 fold/shuffle","MODE18 BLAKE3 jackpot")
-            exactness_gate = "MODE4/MODE18 all-tile digest and hit-set comparison; instrumented MODE18 must match the same-run exact result; no diagnostic promotion"
+            diagnostics = @("Replay46 plane/anchor/carry isolated","Replay46 mask build isolated","Replay46 candidate enumeration + residue arithmetic isolated","Replay46 finalize/rounding isolated","per-stage parent timer","register/shared/local resource and occupancy comparison")
+            exactness_gate = "Each isolated MODE18 stage kernel must match all 32,000 tile digests and the complete same-run hit set; no diagnostic promotion"
             source_commit = $env:GITHUB_SHA
             package_scope = "payload-only; no host executable or miner/test launcher rebuilt"
           } | ConvertTo-Json -Depth 5
@@ -210,8 +212,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-FP8-Payload-V0551-Windows
+          name: Pearl-Ada-FP8-Payload-V056-Windows
           path: build/payload-dist/*
           if-no-files-found: error
 
-# V55.1 changes diagnostic timing only; CUDA objects restore by source hash, rebuilding only objects whose source dependencies changed.
+# V56 changes diagnostic instrumentation only; production MODE18 arithmetic and dispatch remain unchanged. CUDA objects restore by source hash; unchanged native38 and f780 objects remain cacheable.

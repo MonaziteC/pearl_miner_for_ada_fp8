@@ -15,101 +15,96 @@ static void pack41(const uint8_t* src,uint32_t* dst,size_t bytes){int groups=int
 
 // Diagnostic-only clock64 sampling inside the unchanged MODE18 dataflow.
 // One of every 16 K32 iterations is sampled; no arithmetic operation is removed.
-static bool run_pipeline_diag(ScanBuffers25& z,int m,int n,int k,int dev,
+// V56: each Replay46 substage is timed in a separate kernel specialization.
+// Only one substage counter plus the parent Replay46 counter is live per thread.
+static bool run_replay56_diag(ScanBuffers25& z,int m,int n,int k,int dev,
  const std::vector<uint32_t>& expected_digest,const std::vector<uint32_t>& expected_hits){
  try{
-    constexpr int threads=256,stages=13;
+    constexpr int threads=256,stage_count=4;
     const int blocks=(m/64)*(n/64),tiles=(m/16)*(n/32),ng=k/32,sampled=(ng+15)/16;
-    if(expected_digest.size()!=size_t(tiles)*8)throw std::runtime_error("pipeline expected digest size");
-    const void* prod=scan_ref32("ada_scan32<4,2,18,false,6>");
-    const void* prof=scan_ref32("ada_scan32<4,2,18,false,6,true>");
-    cudaFuncAttributes pa{},da{};int po=0,doo=0;
-    ck(cudaFuncGetAttributes(&pa,prod));ck(cudaFuncGetAttributes(&da,prof));
-    ck(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&po,prod,threads,0));
-    ck(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&doo,prof,threads,0));
-    std::printf("[PIPELINE_RESOURCE] device=%d production_regs=%d production_shared=%zu production_active_cta=%d diagnostic_regs=%d diagnostic_shared=%zu diagnostic_active_cta=%d local_prod=%zu local_diag=%zu\n",
-        dev,pa.numRegs,pa.sharedSizeBytes,po,da.numRegs,da.sharedSizeBytes,doo,pa.localSizeBytes,da.localSizeBytes);
-    Buffer<uint32_t> profile(size_t(blocks)*threads*stages);
-    ck(cudaMemsetAsync(z.count.p,0,sizeof(uint32_t)));
-    ck(cudaMemsetAsync(z.dig.p,0,size_t(tiles)*8*sizeof(uint32_t)));
-    Timer timer;ck(cudaEventRecord(timer.a));
-    scan_launch32(prof,dim3(blocks),dim3(threads),z.da.p,z.db.p,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,
-        m,n,k,z.dk.p,z.dt.p,z.count.p,z.hits.p,z.dig.p,nullptr,profile.p);
-    ck(cudaGetLastError());ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));
-    float ms=0;ck(cudaEventElapsedTime(&ms,timer.a,timer.b));
-    std::vector<uint32_t> got(size_t(tiles)*8);ck(cudaMemcpy(got.data(),z.dig.p,got.size()*4,cudaMemcpyDeviceToHost));
-    uint32_t count=0;ck(cudaMemcpy(&count,z.count.p,4,cudaMemcpyDeviceToHost));
-    if(count>uint32_t(tiles))throw std::runtime_error("pipeline hit overflow");
-    std::vector<uint32_t> hits(count);if(count)ck(cudaMemcpy(hits.data(),z.hits.p,size_t(count)*4,cudaMemcpyDeviceToHost));
-    std::sort(hits.begin(),hits.end());
-    uint64_t bad_words=0;for(size_t i=0;i<got.size();++i)bad_words+=got[i]!=expected_digest[i];
-    bool hit_match=hits==expected_hits;
-    std::printf("[PIPELINE_GATE] device=%d all_tiles=%d digest_words=%zu bad_words=%llu hits=%u hit_set_match=%d %s\n",
-        dev,tiles,got.size(),(unsigned long long)bad_words,count,int(hit_match),(bad_words||!hit_match)?"FAIL":"PASS");
-    if(bad_words||!hit_match)return false;
-    std::vector<uint32_t> raw(size_t(blocks)*threads*stages);
-    ck(cudaMemcpy(raw.data(),profile.p,raw.size()*4,cudaMemcpyDeviceToHost));
-    std::vector<std::vector<uint64_t>> dist(stages);
-    for(int s=0;s<stages;++s){
-        dist[s].resize(blocks);
+    if(expected_digest.size()!=size_t(tiles)*8)throw std::runtime_error("Replay56 expected digest size");
+    const char* kernels[stage_count]={
+        "ada_scan32<4,2,18,false,6,false,0>",
+        "ada_scan32<4,2,18,false,6,false,1>",
+        "ada_scan32<4,2,18,false,6,false,2>",
+        "ada_scan32<4,2,18,false,6,false,3>"
+    };
+    const char* names[stage_count]={
+        "plane_anchor_carry","mask_build","candidate_enum_plus_residue","finalize_rounding"
+    };
+    const void* production=scan_ref32("ada_scan32<4,2,18,false,6>");
+    cudaFuncAttributes pa{};int production_cta=0;
+    ck(cudaFuncGetAttributes(&pa,production));
+    ck(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&production_cta,production,threads,0));
+    for(int stage=0;stage<stage_count;++stage){
+        const void* fn=scan_ref32(kernels[stage]);
+        cudaFuncAttributes at{};int active_cta=0;
+        ck(cudaFuncGetAttributes(&at,fn));
+        ck(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active_cta,fn,threads,0));
+        const bool resource_target=(at.numRegs<=80&&active_cta==production_cta);
+        std::printf("[REPLAY56_RESOURCE] device=%d stage=%s production_regs=%d production_active_cta=%d diagnostic_regs=%d diagnostic_shared=%zu diagnostic_local=%zu diagnostic_active_cta=%d target_regs_le_80=%d same_active_cta=%d target=%s\n",
+            dev,names[stage],pa.numRegs,production_cta,at.numRegs,at.sharedSizeBytes,at.localSizeBytes,active_cta,
+            int(at.numRegs<=80),int(active_cta==production_cta),resource_target?"PASS":"WARN");
+        Buffer<uint32_t> profile(size_t(blocks)*threads*2);
+        ck(cudaMemsetAsync(z.count.p,0,sizeof(uint32_t)));
+        ck(cudaMemsetAsync(z.dig.p,0,size_t(tiles)*8*sizeof(uint32_t)));
+        Timer timer;ck(cudaEventRecord(timer.a));
+        scan_launch32(fn,dim3(blocks),dim3(threads),z.da.p,z.db.p,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,
+            m,n,k,z.dk.p,z.dt.p,z.count.p,z.hits.p,z.dig.p,nullptr,profile.p);
+        ck(cudaGetLastError());ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));
+        float kernel_ms=0;ck(cudaEventElapsedTime(&kernel_ms,timer.a,timer.b));
+        std::vector<uint32_t> got(size_t(tiles)*8);
+        ck(cudaMemcpy(got.data(),z.dig.p,got.size()*4,cudaMemcpyDeviceToHost));
+        uint32_t count=0;ck(cudaMemcpy(&count,z.count.p,4,cudaMemcpyDeviceToHost));
+        if(count>uint32_t(tiles))throw std::runtime_error("Replay56 hit overflow");
+        std::vector<uint32_t> hits(count);
+        if(count)ck(cudaMemcpy(hits.data(),z.hits.p,size_t(count)*4,cudaMemcpyDeviceToHost));
+        std::sort(hits.begin(),hits.end());
+        uint64_t bad_words=0;
+        for(size_t i=0;i<got.size();++i)bad_words+=got[i]!=expected_digest[i];
+        const bool hit_match=hits==expected_hits;
+        std::printf("[REPLAY56_GATE] device=%d stage=%s all_tiles=%d digest_words=%zu bad_words=%llu hits=%u hit_set_match=%d %s\n",
+            dev,names[stage],tiles,got.size(),(unsigned long long)bad_words,count,int(hit_match),
+            (bad_words||!hit_match)?"FAIL":"PASS");
+        if(bad_words||!hit_match)return false;
+        std::vector<uint32_t> raw(size_t(blocks)*threads*2);
+        ck(cudaMemcpy(raw.data(),profile.p,raw.size()*4,cudaMemcpyDeviceToHost));
+        std::vector<uint64_t> parent_dist(blocks),stage_dist(blocks),ratio_dist(blocks);
+        uint64_t nested_gt_parent=0;
         for(int b=0;b<blocks;++b){
-            uint32_t mx=0;
-            for(int t=0;t<threads;++t)mx=std::max(mx,raw[(size_t(b)*threads+t)*stages+s]);
-            uint64_t v=mx;
-            // These stages are measured only on the same stride-16 K32
-            // samples. Expand each sampled accumulator exactly once.
-            if(((s>=1&&s<=5)||(s>=8&&s<13))&&sampled)v=v*uint64_t(ng)/uint64_t(sampled);
-            dist[s][b]=v;
+            uint64_t parent_max=0,stage_max=0,worst_ratio=0;
+            for(int t=0;t<threads;++t){
+                size_t base=(size_t(b)*threads+t)*2;
+                uint64_t parent=raw[base],sub=raw[base+1];
+                parent_max=std::max(parent_max,parent);stage_max=std::max(stage_max,sub);
+                if(sub>parent)++nested_gt_parent;
+                uint64_t ratio=parent?(sub*10000ull+parent/2)/parent:(sub?~uint64_t(0):0);
+                worst_ratio=std::max(worst_ratio,ratio);
+            }
+            parent_dist[b]=sampled?parent_max*uint64_t(ng)/uint64_t(sampled):0;
+            stage_dist[b]=sampled?stage_max*uint64_t(ng)/uint64_t(sampled):0;
+            ratio_dist[b]=worst_ratio;
         }
-        std::sort(dist[s].begin(),dist[s].end());
+        std::sort(parent_dist.begin(),parent_dist.end());
+        std::sort(stage_dist.begin(),stage_dist.end());
+        std::sort(ratio_dist.begin(),ratio_dist.end());
+        auto q=[](const std::vector<uint64_t>& v,unsigned p){return v[(v.size()-1)*p/100];};
+        const uint64_t parent_p50=q(parent_dist,50),stage_p50=q(stage_dist,50);
+        std::printf("[REPLAY56_PROFILE] device=%d stage=%s kernel_ms=%.6f total_k32=%d sampled_k32=%d sample_stride=16 sample_scale=%.3f parent_p50_cycles=%llu stage_p50_cycles=%llu stage_to_parent_p50_pct=%.2f stage_p90=%llu stage_p99=%llu stage_max=%llu\n",
+            dev,names[stage],kernel_ms,ng,sampled,double(ng)/double(sampled),
+            (unsigned long long)parent_p50,(unsigned long long)stage_p50,
+            parent_p50?100.0*double(stage_p50)/double(parent_p50):0.0,
+            (unsigned long long)q(stage_dist,90),(unsigned long long)q(stage_dist,99),
+            (unsigned long long)stage_dist.back());
+        std::printf("[REPLAY56_CONSISTENCY] device=%d stage=%s cta_worst_thread_ratio_p50_pct=%.2f p99_pct=%.2f max_pct=%.2f nested_gt_parent_threads=%llu status=%s\n",
+            dev,names[stage],double(q(ratio_dist,50))/100.0,double(q(ratio_dist,99))/100.0,
+            double(ratio_dist.back())/100.0,(unsigned long long)nested_gt_parent,
+            nested_gt_parent?"WARN":"PASS");
     }
-    const char* names[8]={"shared_lut_once","load_encode_shared_stage","toom_fragment_and_mma","split32_accumulate_reconstruct","replay46_exact_correction","inter_k32_barrier","fold_and_shuffle","blake3_jackpot"};
-    uint64_t med[stages]={},sum=0;
-    auto q=[&](const std::vector<uint64_t>& v,unsigned p){return v[(v.size()-1)*p/100];};
-    for(int s=0;s<stages;++s){med[s]=q(dist[s],50);if(s<8)sum+=med[s];}
-    std::printf("[PIPELINE_PROFILE] device=%d mode=MODE18 kernel_ms=%.6f ctas=%d threads=%d total_k32=%d sample_stride=16 sampled_k32=%d sample_scale=%d timing_scope=per_thread_max_per_cta sampled_stages_scaled_once=1\n",
-        dev,ms,blocks,threads,ng,sampled,sampled?ng/sampled:0);
-    for(int s=0;s<8;++s){
-        std::printf("[PIPELINE_STAGE] device=%d name=%s cta_p50_cycles=%llu cta_p90_cycles=%llu cta_p99_cycles=%llu cta_max_cycles=%llu share_of_median_sum_pct=%.2f\n",
-            dev,names[s],(unsigned long long)med[s],(unsigned long long)q(dist[s],90),
-            (unsigned long long)q(dist[s],99),(unsigned long long)dist[s].back(),
-            sum?100.0*double(med[s])/double(sum):0.0);
-    }
-    const char* replay_names[5]={"plane_anchor_carry","mask_build","candidate_enum_loop","residue46_arithmetic","finalize_rounding"};
-    uint64_t replay_sum=0;for(int s=8;s<13;++s)replay_sum+=med[s];
-    std::printf("[PIPELINE_REPLAY_PROFILE] device=%d parent_replay_p50_cycles=%llu substage_sum_p50_cycles=%llu substage_to_parent_pct=%.2f independent_quantiles=1\n",
-        dev,(unsigned long long)med[4],(unsigned long long)replay_sum,med[4]?100.0*double(replay_sum)/double(med[4]):0.0);
-    // Compare parent and nested clocks on the same thread before CTA reduction.
-    std::vector<uint64_t> replay_ratio_cta(blocks);uint64_t nested_gt_parent_threads=0;
-    for(int b=0;b<blocks;++b){
-        uint64_t worst_ratio_bp=0;
-        for(int t=0;t<threads;++t){
-            size_t base=(size_t(b)*threads+t)*stages;
-            uint64_t parent=raw[base+4];
-            uint64_t nested=uint64_t(raw[base+8])+raw[base+9]+raw[base+10]+raw[base+11]+raw[base+12];
-            if(nested>parent)++nested_gt_parent_threads;
-            uint64_t ratio_bp=parent?(nested*10000ull+parent/2)/parent:(nested?~uint64_t(0):0);
-            worst_ratio_bp=std::max(worst_ratio_bp,ratio_bp);
-        }
-        replay_ratio_cta[b]=worst_ratio_bp;
-    }
-    std::sort(replay_ratio_cta.begin(),replay_ratio_cta.end());
-    auto rq=[&](unsigned p){return replay_ratio_cta[(replay_ratio_cta.size()-1)*p/100];};
-    std::printf("[PIPELINE_REPLAY_CONSISTENCY] device=%d cta_worst_thread_ratio_p50_pct=%.2f p99_pct=%.2f max_pct=%.2f nested_gt_parent_threads=%llu status=%s\n",
-        dev,double(rq(50))/100.0,double(rq(99))/100.0,double(replay_ratio_cta.back())/100.0,
-        (unsigned long long)nested_gt_parent_threads,nested_gt_parent_threads?"WARN":"PASS");
-    for(int s=0;s<5;++s){
-        int i=s+8;
-        std::printf("[PIPELINE_REPLAY_STAGE] device=%d name=%s cta_p50_cycles=%llu cta_p90_cycles=%llu cta_p99_cycles=%llu cta_max_cycles=%llu share_of_replay_substage_sum_pct=%.2f\n",
-            dev,replay_names[s],(unsigned long long)med[i],(unsigned long long)q(dist[i],90),
-            (unsigned long long)q(dist[i],99),(unsigned long long)dist[i].back(),
-            replay_sum?100.0*double(med[i])/double(replay_sum):0.0);
-    }
-    if(po!=doo)std::printf("[PIPELINE_RESOURCE_WARN] production_active_cta=%d diagnostic_active_cta=%d stage_cycle_shares_are_indicative_only\n",po,doo);
-    std::printf("[PIPELINE_END] production_kernel_unchanged=1 replay46_internal_stages=5 diagnostic_only=1 digest_gate=PASS\n");
+    std::printf("[REPLAY56_END] production_kernel_unchanged=1 isolated_replay_stages=4 diagnostic_only=1 all_stage_digest_hit_gates=PASS\n");
     return true;
  }catch(const std::exception& e){
-    std::printf("[PIPELINE_SKIP] device=%d reason=%s\n",dev,e.what());return false;
+    std::printf("[REPLAY56_SKIP] device=%d reason=%s\n",dev,e.what());return false;
  }
 }
 int production_scan21(const std::string& dir,bool cpu,const std::string& results,int selected,const std::string& mode,const ResidentJob27* job){
@@ -269,7 +264,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
             }
         }
         if(!native&&calibration&&!bestdig.empty()){
-            if(!run_pipeline_diag(z,m,n,k,dev,bestdig,besthits))fail=true;
+            if(!run_replay56_diag(z,m,n,k,dev,bestdig,besthits))fail=true;
         }
         if(bestdig.empty()){fail=true;continue;}
         if(single)z.packed_mode=mode;else z.packed_mode.clear();
