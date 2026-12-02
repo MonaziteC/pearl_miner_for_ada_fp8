@@ -1,7 +1,7 @@
-name: Pearl Ada Lattice CRT2 Payload V50
+name: Pearl Ada Native FP8 Lattice CRT2 Payload V51
 on:
   push:
-    branches: [v50-lattice-crt]
+    branches: [v51-lattice-crt]
     paths:
       - 'kernels/**'
       - 'experiments/fp8/gen_scan_common32.py'
@@ -10,7 +10,7 @@ on:
       - 'experiments/fp8/sass_report32.py'
   workflow_dispatch:
 concurrency:
-  group: pearl-ada-payload-v50-${{ github.ref }}
+  group: pearl-ada-payload-v51-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -153,7 +153,7 @@ jobs:
           foreach ($symbol in @("pm_payload_abi_version","pm_payload_algorithm_version","pm_payload_run")) {
             if ($exports -notmatch $symbol) { throw "Missing payload export: $symbol" }
           }
-          Write-Host "[V50_DLL] export table PASS"
+          Write-Host "[V51_DLL] export table PASS"
 
       - name: Report compiled SCAN32 resources
         shell: pwsh
@@ -172,7 +172,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Pearl-Ada-FP8-SASS-V050
+          name: Pearl-Ada-FP8-SASS-V051
           path: build/diagnostics/*
           if-no-files-found: warn
 
@@ -182,7 +182,7 @@ jobs:
           New-Item -ItemType Directory -Force build/payload-dist | Out-Null
           Copy-Item build/fp8-payload.dll build/payload-dist/fp8-payload.dll
           $manifest = @{
-            algorithm_version = 50
+            algorithm_version = 51
             payload_abi = 1
             target = "NVIDIA Ada SM89"
             arithmetic = "Native SM89 FP8 MMA + 2 INT8 residue MMAs; exponent-plane divisibility gate; exact K32 fallback"
@@ -198,6 +198,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-FP8-Payload-V050-Windows
+          name: Pearl-Ada-FP8-Payload-V051-Windows
           path: build/payload-dist/*
           if-no-files-found: error
