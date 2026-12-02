@@ -61,27 +61,34 @@ HD inline int32_t residue46(uint8_t x,uint8_t y,uint32_t low){
     uint32_t neg=0u-uint32_t(((x^y)&128u)!=0);
     return int32_t((z^neg)-neg);
 }
-HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
- const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw){
+HD inline uint32_t replay46_clock(){
+#ifdef __CUDA_ARCH__
+    return uint32_t(clock64());
+#else
+    return 0u;
+#endif
+}
+template<bool DIAG> HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
+ const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,uint32_t* diag){
+    uint32_t plane_start=0;
+    if constexpr(DIAG)plane_start=replay46_clock();
     uint32_t active=ap.nz&bp.nz;
-    if(!active)return prev;
+    if(!active){if constexpr(DIAG)diag[0]+=replay46_clock()-plane_start;return prev;}
     uint32_t pp[5],cb=0;
 #pragma unroll
-    for(int j=0;j<4;++j){
-        uint32_t x=ap.b[j],y=bp.b[j];pp[j]=xor32(x,y,cb);cb=maj32(x,y,cb);
-    }
+    for(int j=0;j<4;++j){uint32_t x=ap.b[j],y=bp.b[j];pp[j]=xor32(x,y,cb);cb=maj32(x,y,cb);}
     pp[4]=cb;
     uint32_t top=active;int mx=0;
 #pragma unroll
-    for(int j=4;j>=0;--j){
-        uint32_t z=top&pp[j];bool take=z!=0;top=take?z:top;mx|=int(take)<<j;
-    }
+    for(int j=4;j>=0;--j){uint32_t z=top&pp[j];bool take=z!=0;top=take?z:top;mx|=int(take)<<j;}
     Term ct=carry(prev);int anchor=mx-14;
     if(ct.sig&&ct.exp>anchor)anchor=ct.exp;
-    int sh=anchor-7;int64_t sum;
+    int sh=anchor-7;
+    if constexpr(DIAG)diag[0]+=replay46_clock()-plane_start;
+    uint32_t mask=0,mask_start=0;
+    if constexpr(DIAG)mask_start=replay46_clock();
     if(sh>0){
         const int threshold=anchor-5;
-        uint32_t mask=0;
         if(threshold>30)mask=active;
         else if(threshold>2){
             uint32_t lt=0;
@@ -89,13 +96,33 @@ HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
             for(int j=0;j<5;++j)lt=maj32(lt,~pp[j],0u-uint32_t((threshold>>j)&1));
             mask=lt&active;
         }
-        uint32_t low=(1u<<sh)-1;int32_t res=0;
+    }
+    if constexpr(DIAG)diag[1]+=replay46_clock()-mask_start;
+    int32_t res=0;
+    if(sh>0){
+        uint32_t low=(1u<<sh)-1;
         if(mask){
-            int i=first32(mask);mask&=mask-1;res=residue46(a[i],b[i],low);
+            uint32_t loop_start=0,residue_cycles=0;
+            if constexpr(DIAG)loop_start=replay46_clock();
+            do{
+                int i=first32(mask);mask&=mask-1;
+                uint32_t residue_start=0;
+                if constexpr(DIAG)residue_start=replay46_clock();
+                int32_t term=residue46(a[i],b[i],low);
+                if constexpr(DIAG)residue_cycles+=replay46_clock()-residue_start;
+                res+=term;
+            }while(mask);
+            if constexpr(DIAG){
+                uint32_t loop_cycles=replay46_clock()-loop_start;
+                diag[2]+=loop_cycles-residue_cycles;
+                diag[3]+=residue_cycles;
+            }
         }
-        while(mask){
-            int i=first32(mask);mask&=mask-1;res+=residue46(a[i],b[i],low);
-        }
+    }
+    uint32_t finalize_start=0;
+    if constexpr(DIAG)finalize_start=replay46_clock();
+    int64_t sum;
+    if(sh>0){
 #ifdef __CUDA_ARCH__
         sum=(raw-res)>>sh;
 #else
@@ -103,14 +130,16 @@ HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
 #endif
     }else sum=raw*(int64_t(1)<<(-sh));
 #ifdef __CUDA_ARCH__
-    return finish_normal(sum+aligned(ct,anchor),anchor);
+    uint32_t result=finish_normal(sum+aligned(ct,anchor),anchor);
 #else
-    return finish_window(sum+aligned(ct,anchor),anchor);
+    uint32_t result=finish_window(sum+aligned(ct,anchor),anchor);
 #endif
+    if constexpr(DIAG)diag[4]+=replay46_clock()-finalize_start;
+    return result;
 }
-template<int MODE,bool PROFILE> HD inline uint32_t replay32(
- const uint8_t* a,const uint8_t* b,const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,WarpStats32& st){
-    if constexpr((MODE==13||MODE==14||MODE==16||MODE==18||MODE==19)&&!PROFILE)return replay46(a,b,ap,bp,prev,raw);
+template<int MODE,bool PROFILE,bool DIAG=false> HD inline uint32_t replay32(
+ const uint8_t* a,const uint8_t* b,const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,WarpStats32& st,uint32_t* replay_diag){
+    if constexpr((MODE==13||MODE==14||MODE==16||MODE==18||MODE==19)&&!PROFILE){if constexpr(DIAG)return replay46<true>(a,b,ap,bp,prev,raw,replay_diag);else return replay46<false>(a,b,ap,bp,prev,raw,nullptr);}
     if constexpr((MODE==2||MODE==4||MODE==9||MODE==11)&&!PROFILE)return replay13(a,b,ap,bp,prev,raw);
     if constexpr((MODE==7||MODE==8||MODE==10||MODE==12||MODE==15||MODE==17)&&!PROFILE)return replay13_onehit(a,b,ap,bp,prev,raw);
     uint32_t active=ap.nz&bp.nz,pp[5],carrybit=0;
@@ -173,13 +202,13 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
     constexpr int RESOURCE_CONFIG=(CONFIG<0)?(MODE>=16?1:6):CONFIG;
     static_assert(RESOURCE_CONFIG>=0&&RESOURCE_CONFIG<=7,"invalid SCAN32 resource config");
     static_assert(!PIPELINE_DIAG||(R==4&&C==2&&MODE==18&&!PROFILE&&RESOURCE_CONFIG==6),
-        "pipeline diagnostics are restricted to V50 MODE18 4x2 CONFIG6");
+        "pipeline diagnostics are restricted to V55 MODE18 4x2 CONFIG6");
     constexpr bool FUSED=true,COMPACT_META=(RESOURCE_CONFIG&1)!=0,RAW=(RESOURCE_CONFIG&2)!=0,
         SHARED_LUT=(RESOURCE_CONFIG&4)!=0,BOUNDS=false,
         MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19),
         HYBRID=false,SPLIT32=(MODE==11||MODE==12||MODE==18);
     WarpStats32 local_stats{};
-    uint32_t diag_cycles[8]={},diag_clock=0;
+    uint32_t diag_cycles[13]={},diag_clock=0;
     constexpr int W=R*C,AR=16*R,BR=32*C,ROWS=AR+BR;
     static_assert(W<=8,"CTA warp count");
     __shared__ __align__(16) uint8_t enc[5][ROWS][32];
@@ -375,8 +404,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                             br1=b+size_t(c0+col1-AR)*k+32*s;
                         }
                         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
-                        prev[j][q]=replay32<MODE,PROFILE>(ar,br0,meta[row].p,meta[col0].p,prev[j][q],value0,local_stats);
-                        prev[j+1][q]=replay32<MODE,PROFILE>(ar,br1,meta[row].p,meta[col1].p,prev[j+1][q],value1,local_stats);
+                        prev[j][q]=replay32<MODE,PROFILE,PIPELINE_DIAG>(ar,br0,meta[row].p,meta[col0].p,prev[j][q],value0,local_stats,&diag_cycles[8]);
+                        prev[j+1][q]=replay32<MODE,PROFILE,PIPELINE_DIAG>(ar,br1,meta[row].p,meta[col1].p,prev[j+1][q],value1,local_stats,&diag_cycles[8]);
                         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[4]+=uint32_t(clock64())-diag_clock;
                     }
                 }
@@ -404,7 +433,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                         const uint8_t *ar,*br;
                         if constexpr(RAW){ar=src[row];br=src[col];}
                         else{ar=a+size_t(r0+row)*k+32*s;br=b+size_t(c0+col-AR)*k+32*s;}
-                        prev[j][q]=replay32<MODE,PROFILE>(ar,br,meta[row].p,meta[col].p,prev[j][q],raw[q],local_stats);
+                        prev[j][q]=replay32<MODE,PROFILE,PIPELINE_DIAG>(ar,br,meta[row].p,meta[col].p,prev[j][q],raw[q],local_stats,&diag_cycles[8]);
                     }
                 }
             }
@@ -434,7 +463,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             if (RAW){ar=src[wr*16+row];br=src[AR+wc*32+col];}
             const Meta15& aa=meta[wr*16+row];const Meta15& bb=meta[AR+wc*32+col];
             int64_t value=SPLIT32?int64_t(low28[j][q])+4096ll*high28[j][q]:raw[j][q];
-            prev[j][q]=replay32<MODE,PROFILE>(ar,br,aa.p,bb.p,prev[j][q],value,local_stats);
+            prev[j][q]=replay32<MODE,PROFILE,PIPELINE_DIAG>(ar,br,aa.p,bb.p,prev[j][q],value,local_stats,&diag_cycles[8]);
         }
         }
         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
@@ -469,7 +498,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
         if constexpr(PIPELINE_DIAG){
             diag_cycles[7]=lane==0?uint32_t(clock64())-diag_clock:0u;
             size_t base=(size_t(blockIdx.x)*blockDim.x+threadIdx.x)*8;
-            for(int i=0;i<8;++i)pipeline_diag[base+i]=diag_cycles[i];
+            for(int i=0;i<13;++i)pipeline_diag[base+i]=diag_cycles[i];
         }
 }
 
@@ -493,7 +522,7 @@ template<int MODE> static bool gate_mode32(const std::vector<uint8_t>& a,const s
             }
             int64_t raw=0;for(int i=0;i<32;++i)raw+=int64_t(fixed_fp8(ar[i]))*fixed_fp8(br[i]);
             WarpStats32 unused{};auto ap=make_planes(ar),bp=make_planes(br);
-            uint32_t want=group(ar,br,prev),got=replay32<MODE,false>(ar,br,ap,bp,prev,raw,unused);++groups;
+            uint32_t want=group(ar,br,prev),got=replay32<MODE,false>(ar,br,ap,bp,prev,raw,unused,nullptr;++groups;
             if(got!=want){std::printf("[REPLAY32_CPU_GATE] mode=%d chain=%d group=%d got=%08x want=%08x FAIL\n",MODE,chain,s,got,want);return false;}
             prev=want;
         }

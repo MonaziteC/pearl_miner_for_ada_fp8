@@ -73,3 +73,5 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 | V53 sparse complement | VARIANT | A10,E02 | PARK (user-reported performance below 1 TMAC/s) | [V53 novelty gate](algorithm-proposals/V53-fp8-bands.md) |
 | V53 encoding search | COMBINATION | A03,A07,A10 | PARK (user-reported performance below 1 TMAC/s) | [V53 novelty gate](algorithm-proposals/V53-fp8-bands.md) |
 | V54 SCAN32 pipeline diagnostic | CONTROL_ONLY / instrumentation; no new arithmetic | A07,A09,E01,E02 | APPROVE_FOR_MEASUREMENT | [V54 pipeline diagnostic](algorithm-proposals/V54-scan32-pipeline.md) |
+
+| V55 Replay46 internal profile | CONTROL_ONLY / five-stage clock64 instrumentation; no arithmetic change | A09, V54 | APPROVE_FOR_MEASUREMENT | [V55 Replay46 profile](algorithm-proposals/V55-replay46-internal-profile.md) |

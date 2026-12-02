@@ -1,4 +1,4 @@
-// V54 exact production controls plus the MODE18-only pipeline timing instantiation.
+// V55 exact production controls plus MODE18 Replay46 substage profiling.
 #include "scan_common.cuh"
 #include "scan_abi.cuh"
 #include "ada_v32_warp.cuh"

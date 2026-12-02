@@ -18,7 +18,7 @@ static void pack41(const uint8_t* src,uint32_t* dst,size_t bytes){int groups=int
 static bool run_pipeline_diag(ScanBuffers25& z,int m,int n,int k,int dev,
  const std::vector<uint32_t>& expected_digest,const std::vector<uint32_t>& expected_hits){
  try{
-    constexpr int threads=256,stages=8;
+    constexpr int threads=256,stages=13;
     const int blocks=(m/64)*(n/64),tiles=(m/16)*(n/32),ng=k/32,sampled=(ng+15)/16;
     if(expected_digest.size()!=size_t(tiles)*8)throw std::runtime_error("pipeline expected digest size");
     const void* prod=scan_ref32("ada_scan32<4,2,18,false,6>");
@@ -56,25 +56,36 @@ static bool run_pipeline_diag(ScanBuffers25& z,int m,int n,int k,int dev,
             uint32_t mx=0;
             for(int t=0;t<threads;++t)mx=std::max(mx,raw[(size_t(b)*threads+t)*stages+s]);
             uint64_t v=mx;
-            if(s>=1&&s<=5&&sampled)v=v*uint64_t(ng)/uint64_t(sampled);
+            if(((s>=1&&s<=5)||(s>=8&&s<13))&&sampled)v=v*uint64_t(ng)/uint64_t(sampled);
             dist[s][b]=v;
         }
         std::sort(dist[s].begin(),dist[s].end());
     }
-    const char* names[stages]={"shared_lut_once","load_encode_shared_stage","toom_fragment_and_mma","split32_accumulate_reconstruct","replay46_exact_correction","inter_k32_barrier","fold_and_shuffle","blake3_jackpot"};
+    const char* names[8]={"shared_lut_once","load_encode_shared_stage","toom_fragment_and_mma","split32_accumulate_reconstruct","replay46_exact_correction","inter_k32_barrier","fold_and_shuffle","blake3_jackpot"};
     uint64_t med[stages]={},sum=0;
     auto q=[&](const std::vector<uint64_t>& v,unsigned p){return v[(v.size()-1)*p/100];};
-    for(int s=0;s<stages;++s){med[s]=q(dist[s],50);sum+=med[s];}
+    for(int s=0;s<stages;++s){med[s]=q(dist[s],50);if(s<8)sum+=med[s];}
     std::printf("[PIPELINE_PROFILE] device=%d mode=MODE18 kernel_ms=%.6f ctas=%d threads=%d total_k32=%d sample_stride=16 sampled_k32=%d sample_scale=%d timing_scope=per_thread_max_per_cta estimated_loop_cycles_scaled=1\n",
         dev,ms,blocks,threads,ng,sampled,sampled?ng/sampled:0);
-    for(int s=0;s<stages;++s){
+    for(int s=0;s<8;++s){
         std::printf("[PIPELINE_STAGE] device=%d name=%s cta_p50_cycles=%llu cta_p90_cycles=%llu cta_p99_cycles=%llu cta_max_cycles=%llu share_of_median_sum_pct=%.2f\n",
             dev,names[s],(unsigned long long)med[s],(unsigned long long)q(dist[s],90),
             (unsigned long long)q(dist[s],99),(unsigned long long)dist[s].back(),
             sum?100.0*double(med[s])/double(sum):0.0);
     }
-    if(po!=doo)std::printf("[PIPELINE_RESOURCE_WARN] production_active_cta=%d diagnostic_active_cta=%d stage_cycle_shares_are_indicative_only\n",po,doo);
-    std::printf("[PIPELINE_END] production_kernel_unchanged=1 diagnostic_only=1 digest_gate=PASS\n");
+    const char* replay_names[5]={"plane_anchor_carry","mask_build","candidate_enum_loop","residue46_arithmetic","finalize_rounding"};
+    uint64_t replay_sum=0;for(int s=8;s<13;++s)replay_sum+=med[s];
+    std::printf("[PIPELINE_REPLAY_PROFILE] device=%d parent_replay_p50_cycles=%llu substage_sum_p50_cycles=%llu substage_to_parent_pct=%.2f\\n",
+        dev,(unsigned long long)med[4],(unsigned long long)replay_sum,med[4]?100.0*double(replay_sum)/double(med[4]):0.0);
+    for(int s=0;s<5;++s){
+        int i=s+8;
+        std::printf("[PIPELINE_REPLAY_STAGE] device=%d name=%s cta_p50_cycles=%llu cta_p90_cycles=%llu cta_p99_cycles=%llu cta_max_cycles=%llu share_of_replay_substage_sum_pct=%.2f\\n",
+            dev,replay_names[s],(unsigned long long)med[i],(unsigned long long)q(dist[i],90),
+            (unsigned long long)q(dist[i],99),(unsigned long long)dist[i].back(),
+            replay_sum?100.0*double(med[i])/double(replay_sum):0.0);
+    }
+    if(po!=doo)std::printf("[PIPELINE_RESOURCE_WARN] production_active_cta=%d diagnostic_active_cta=%d stage_cycle_shares_are_indicative_only\\n",po,doo);
+    std::printf("[PIPELINE_END] production_kernel_unchanged=1 replay46_internal_stages=5 diagnostic_only=1 digest_gate=PASS\\n");
     return true;
  }catch(const std::exception& e){
     std::printf("[PIPELINE_SKIP] device=%d reason=%s\n",dev,e.what());return false;
@@ -107,7 +118,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     if(bad)return 4;
     if(cpu)return cpu_gate32(a,b,m,n,k)&&weight_gate28<64>(toom_table14<64>())?0:4;
     if(calibration){
-        std::printf("[V54_RELEASE] exact=MODE4;MODE18 native_control=V42_2x2 diagnostic=MODE18_PIPELINE_CLOCK64 all_tile_digest=1 v53_lab_payload=removed\n");
+        std::printf("[V55_RELEASE] exact=MODE4;MODE18 native_control=V42_2x2 diagnostic=MODE18_PIPELINE_CLOCK64 all_tile_digest=1 v53_lab_payload=removed\n");
     }
     int dc=0,tested=0;ck(cudaGetDeviceCount(&dc));bool fail=false;bool single=selected>=0&&mode!="AUTO";
     std::vector<uint32_t> cross;
