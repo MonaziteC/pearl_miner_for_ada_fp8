@@ -68,7 +68,7 @@ HD inline uint32_t replay46_clock(){
     return 0u;
 #endif
 }
-template<bool DIAG,int DIAG_STAGE=-1> HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
+template<bool DIAG,int DIAG_STAGE=-1,bool ONEHIT=false> HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
  const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,uint32_t* diag){
     uint32_t plane_start=0,stage_start=0,mask_start=0,finalize_start=0;
     if constexpr(DIAG&&DIAG_STAGE<0)plane_start=replay46_clock();
@@ -121,6 +121,20 @@ template<bool DIAG,int DIAG_STAGE=-1> HD inline uint32_t replay46(const uint8_t*
             diag[2]+=loop_cycles-residue_cycles;
             diag[3]+=residue_cycles;
         }
+    }else if constexpr(ONEHIT){
+        if(sh>0){
+            uint32_t low=(1u<<sh)-1;
+            // Consume the first sparse residue without a loop back-edge.
+            // Any additional candidates retain the exact V46 tail.
+            if(mask){
+                int i=first32(mask);mask&=mask-1;
+                res+=residue46(a[i],b[i],low);
+            }
+            while(mask){
+                int i=first32(mask);mask&=mask-1;
+                res+=residue46(a[i],b[i],low);
+            }
+        }
     }else if(sh>0){
         uint32_t low=(1u<<sh)-1;
         while(mask){
@@ -150,7 +164,7 @@ template<bool DIAG,int DIAG_STAGE=-1> HD inline uint32_t replay46(const uint8_t*
 }
 template<int MODE,bool PROFILE,bool DIAG=false,int DIAG_STAGE=-1> HD inline uint32_t replay32(
  const uint8_t* a,const uint8_t* b,const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,WarpStats32& st,uint32_t* replay_diag){
-    if constexpr((MODE==13||MODE==14||MODE==16||MODE==18||MODE==19)&&!PROFILE){if constexpr(DIAG)return replay46<true,DIAG_STAGE>(a,b,ap,bp,prev,raw,replay_diag);else return replay46<false,-1>(a,b,ap,bp,prev,raw,nullptr);}
+    if constexpr((MODE==13||MODE==14||MODE==16||MODE==18||MODE==19||MODE==20)&&!PROFILE){if constexpr(DIAG)return replay46<true,DIAG_STAGE>(a,b,ap,bp,prev,raw,replay_diag);else if constexpr(MODE==20)return replay46<false,-1,true>(a,b,ap,bp,prev,raw,nullptr);else return replay46<false,-1>(a,b,ap,bp,prev,raw,nullptr);}
     if constexpr((MODE==2||MODE==4||MODE==9||MODE==11)&&!PROFILE)return replay13(a,b,ap,bp,prev,raw);
     if constexpr((MODE==7||MODE==8||MODE==10||MODE==12||MODE==15||MODE==17)&&!PROFILE)return replay13_onehit(a,b,ap,bp,prev,raw);
     uint32_t active=ap.nz&bp.nz,pp[5],carrybit=0;
@@ -240,8 +254,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
         "isolated Replay46 diagnostics are restricted to V56 MODE18 4x2 CONFIG6");
     constexpr bool FUSED=true,COMPACT_META=(RESOURCE_CONFIG&1)!=0,RAW=(RESOURCE_CONFIG&2)!=0,
         SHARED_LUT=(RESOURCE_CONFIG&4)!=0,BOUNDS=false,
-        MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19),
-        HYBRID=false,SPLIT32=(MODE==11||MODE==12||MODE==18);
+        MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19||MODE==20),
+        HYBRID=false,SPLIT32=(MODE==11||MODE==12||MODE==18||MODE==20);
     WarpStats32 local_stats{};
     uint32_t diag_cycles[13]={},diag_clock=0;
     uint32_t replay_diag_cycles[2]={};
@@ -352,8 +366,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
         }
         __syncthreads();
         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[1]+=uint32_t(clock64())-diag_clock;
-        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19){
-            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==18||MODE==19){
+        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19||MODE==20){
+            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==18||MODE==19||MODE==20){
 #pragma unroll
                 for(int j=0;j<4;j+=2){
                     int64_t raw[2][4]={},raw_odd[2][4]={};
