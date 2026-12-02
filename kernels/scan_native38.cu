@@ -4,92 +4,31 @@
 template<int P> __device__ __forceinline__ int digit39(int x){
     int r=x%P;return r>P/2?r-P:r<-P/2?r+P:r;
 }
-HD inline int norm255_39(int r){return r<0?r+255:r>=255?r-255:r;}
-HD inline int norm253_39(int r){return r<0?r+253:r>=253?r-253:r;}
-HD inline int rot255_39(int r,int h){return int(((uint32_t(r)|(uint32_t(r)<<8))>>(h&7))&255u);}
-__device__ __constant__ uint8_t inv253_39[32]={1,127,190,95,174,87,170,85,169,211,232,116,58,29,141,197,225,239,246,123,188,94,47,150,75,164,82,41,147,200,100,50};
-
-HD inline int inv253get_39(int h){
-#ifdef __CUDA_ARCH__
-    return inv253_39[h];
-#else
-    int r=1;for(int i=0;i<h;++i)r=(r+((r&1)?253:0))/2;return r;
-#endif
-}
-HD inline int digit257_39(int x){
-    int r=(x-10)%257;if(r>128)r-=257;if(r<-128)r+=257;return r;
-}
-HD inline int mod255fast39(int x){
+__device__ __forceinline__ int norm255_39(int r){return r<0?r+255:r>=255?r-255:r;}
+__device__ __forceinline__ int mod255fast39(int x){
     int r=(x&65535)+(x>>16);r=(r&255)+(r>>8);r=(r&255)+(r>>8);
     return r<0?r+255:r>=255?r-255:r;
 }
-HD inline int mod257fast39(int x){
-    int r=(x&65535)+(x>>16);r=(r&255)-(r>>8);r=(r&255)-(r>>8);
-    return r<0?r+257:r>=257?r-257:r;
-}
-HD inline int norm65535_39(int x){return x<0?x+65535:x>=65535?x-65535:x;}
-HD inline int mod65535signed39(int x){return norm65535_39((x&65535)+(x>>16));}
-HD inline int mod65535abs39(uint32_t x,bool neg){
-    uint32_t r=(x&65535u)+(x>>16);r=(r&65535u)+(r>>16);
-    if(r==65535u)r=0;return neg&&r?65535-int(r):int(r);
-}
-HD inline int crt65535_39(int d0,int d1){
-    int a=mod255fast39(d0),b=mod257fast39(d1);
-    int t=a-b;t=(t+((t&1)?257:0))/2;if(t<0)t+=257;
-    return a+255*t;
-}
-HD inline uint32_t maj39(uint32_t a,uint32_t b,uint32_t c){
-#ifdef __CUDA_ARCH__
-    uint32_t r;asm("lop3.b32 %0,%1,%2,%3,0xe8;":"=r"(r):"r"(a),"r"(b),"r"(c));return r;
-#else
-    return (a&b)|(a&c)|(b&c);
-#endif
-}
-HD inline uint32_t xor39(uint32_t a,uint32_t b,uint32_t c){
-#ifdef __CUDA_ARCH__
-    uint32_t r;asm("lop3.b32 %0,%1,%2,%3,0x96;":"=r"(r):"r"(a),"r"(b),"r"(c));return r;
-#else
-    return a^b^c;
-#endif
-}
-
+__device__ __forceinline__ int rot255_39(int r,int h){return int(((uint32_t(r)|(uint32_t(r)<<8))>>(h&7))&255u);}
+__device__ __constant__ uint8_t inv253_39[32]={1,127,190,95,174,87,170,85,169,211,232,116,58,29,141,197,225,239,246,123,188,94,47,150,75,164,82,41,147,200,100,50};
 __device__ __forceinline__ int mod253_39(int x){int r=x%253;return r<0?r+253:r;}
-__device__ __forceinline__ int delta_grid39(int q,int res,int j,int d0,int d1,int sa,int sb,int mode){
-    if(mode==0){
-        // P=255*253=64515: no bias or row-sum overhead.
-        int a=norm255_39(rot255_39(mod255fast39(d0-res),j)-mod255fast39(q));
-        int b=norm253_39((mod253_39(d1-res)*inv253get_39(j))%253-mod253_39(q));
-        int t=mod253_39(127*(b-a));int x=a+255*t;
-        return x>32257?x-64515:x;
-    }
-    if(mode==1){
-        // P=255*257=65535: inverse is a 16-bit rotate.
-        uint32_t r=uint32_t(norm65535_39(crt65535_39(d0,d1+10*(sa+sb)+3200)-mod65535signed39(res)));
-        r=((r|(r<<16))>>(j&15))&65535u;
-        int d=norm65535_39(int(r)-mod65535signed39(q));return d>32767?d-65535:d;
-    }
-    int d=norm255_39(rot255_39(mod255fast39(d0-res),j)-mod255fast39(q));
-    return d>127?d-255:d;
+__device__ __forceinline__ uint32_t maj39(uint32_t a,uint32_t b,uint32_t c){
+    uint32_t r;asm("lop3.b32 %0,%1,%2,%3,0xe8;":"=r"(r):"r"(a),"r"(b),"r"(c));return r;
+}
+__device__ __forceinline__ uint32_t xor39(uint32_t a,uint32_t b,uint32_t c){
+    uint32_t r;asm("lop3.b32 %0,%1,%2,%3,0x96;":"=r"(r):"r"(a),"r"(b),"r"(c));return r;
+}
+__device__ __forceinline__ int lattice_delta50(int q,int j,int d0,int d1){
+    int a=norm255_39(rot255_39(mod255fast39(d0),j)-mod255fast39(q));
+    int b=mod253_39(mod253_39(d1)*int(inv253_39[j])-mod253_39(q));
+    int t=mod253_39(127*(b-a));int x=a+255*t;
+    return x>32257?x-64515:x;
 }
 __device__ __forceinline__ void mma39(const AFrag& a,const BFrag& b,float* d){
     asm volatile("mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 {%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
       : "+f"(d[0]),"+f"(d[1]),"+f"(d[2]),"+f"(d[3])
       : "r"(a.v[0]),"r"(a.v[1]),"r"(a.v[2]),"r"(a.v[3]),"r"(b.v[0]),"r"(b.v[1]));
 }
-// Let D be raw integer dot (2^-18 units), h=BW anchor-7.
-// Choose j>=max(h,0), form Rj=sum signed per-product discarded low j bits.
-// U=(D-Rj)/2^j is exactly integral. Recover U from the native estimate
-// and one/two odd residues; reconstruct BW sum as
-// U*2^(j-h) + sum signed trunc((|p| mod 2^j)/2^h).
-// With the F13 model and max product exponent pe:
-// first alignment <=16*2^(pe+5), carry trunc <=2^(pe+10),
-// second alignment <=16*2^(pe+10), output <=2^(pe+11).
-// Thus |estimate-D|<=19968*2^pe in raw units.
-// j>=pe: |U-trunc(estimate/2^j)|<=20001 < 32257.
-// j>=pe+8: <=111 <127. The residual cut is wider than BW's,
-// but avoids a third/fourth INT8 MMA and 64-bit CRT.
-// No claim that the empirical model is a hardware specification.
-
 // V50 lattice fast path.  All finite E4M3 operands are integers in 2^-9 units.
 // P=max unnormalized product exponent, h=BW anchor-7. Choose j=max(P,h,0).
 // Each nonzero raw product has factor 2^(ea+eb-2); the exponent-plane
@@ -127,7 +66,7 @@ __device__ __forceinline__ uint32_t correct50(
     float scaled=f*__uint_as_float(uint32_t(145-j)<<23);
     if(!(scaled>-1073741824.0f&&scaled<1073741824.0f)){fast=false;return exact50(a,b,prev);}
     int q=__float2int_rz(scaled);
-    int d=delta_grid39(q,0,j,d0,d1,0,0,0);
+    int d=lattice_delta50(q,j,d0,d1);
     if(d< -19969||d>19969){fast=false;return exact50(a,b,prev);}
     int64_t sum=int64_t(q+d)*(int64_t(1)<<(j-h))+aligned(ct,anchor);
     if(sum>4294967295ll||sum< -4294967295ll){fast=false;return exact50(a,b,prev);}
