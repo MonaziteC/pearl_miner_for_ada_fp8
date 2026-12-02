@@ -52,8 +52,8 @@ HD inline uint32_t replay13_onehit(const uint8_t* a,const uint8_t* b,
 
 template<int MODE,bool PROFILE> HD inline uint32_t replay32(
  const uint8_t* a,const uint8_t* b,const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,WarpStats32& st){
-    if constexpr((MODE==2||MODE==4||MODE==9)&&!PROFILE)return replay13(a,b,ap,bp,prev,raw);
-    if constexpr((MODE==7||MODE==8||MODE==10)&&!PROFILE)return replay13_onehit(a,b,ap,bp,prev,raw);
+    if constexpr((MODE==2||MODE==4||MODE==9||MODE==11)&&!PROFILE)return replay13(a,b,ap,bp,prev,raw);
+    if constexpr((MODE==7||MODE==8||MODE==10||MODE==12)&&!PROFILE)return replay13_onehit(a,b,ap,bp,prev,raw);
     uint32_t active=ap.nz&bp.nz,pp[5],carrybit=0;
 #pragma unroll
     for(int j=0;j<4;++j){uint32_t x=ap.b[j],y=bp.b[j];pp[j]=xor32(x,y,carrybit);carrybit=maj32(x,y,carrybit);}
@@ -103,7 +103,7 @@ template<int R,int C,int MODE,bool PROFILE=false>
 __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
  const Meta15* am,const Meta15* bm,const uint64_t* lut,int m,int n,int k,
  const uint32_t* key,const uint32_t* bound,uint32_t* count,uint32_t* hits,uint32_t* digests,WarpStats32* stats){
-    constexpr int B=64;constexpr bool FUSED=true,RAW=true,BOUNDS=false,MAD=(MODE==9||MODE==10),HYBRID=false,SPLIT32=false;
+    constexpr int B=64;constexpr bool FUSED=true,RAW=true,BOUNDS=false,MAD=(MODE==9||MODE==10),HYBRID=false,SPLIT32=(MODE==11||MODE==12);
     WarpStats32 local_stats{};
     constexpr int W=R*C,AR=16*R,BR=32*C,ROWS=AR+BR;
     static_assert(W<=8,"CTA warp count");
@@ -190,11 +190,12 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             }}
         }
         __syncthreads();
-        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10){
-            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10){
+        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12){
+            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12){
 #pragma unroll
                 for(int j=0;j<4;j+=2){
                     int64_t raw[2][4]={};
+                    int32_t low[2][4]={},high[2][4]={};
 #pragma unroll
                     for(int p=0;p<5;++p){
                         // A fragment is invariant across adjacent output columns.
@@ -205,10 +206,19 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                         int d0[4]={},d1[4]={};adj_mma8(af,bf0,d0);adj_mma8(af,bf1,d1);
 #pragma unroll
                         for(int q=0;q<4;++q){
-                            int w=toom_weight14<64>(p);
-                            if constexpr(MAD){
-                                // Explicit signed 32x32 -> 64-bit multiply-add.
-                                // Keep the two adjacent-column accumulators independent.
+                            if constexpr(SPLIT32){
+                                // Exact radix-4096 split: w[p] = lo[p] + 4096*hi[p].
+                                // The exhaustive finite-FP8 weight gate proves both
+                                // signed accumulators remain inside int32.
+                                int wl=weight_lo28<64>(p),wh=weight_hi28<64>(p);
+                                int32_t l0,l1,h0,h1;
+                                asm("mad.lo.s32 %0,%1,%2,%3;":"=r"(l0):"r"(d0[q]),"r"(wl),"r"(low[0][q]));
+                                asm("mad.lo.s32 %0,%1,%2,%3;":"=r"(h0):"r"(d0[q]),"r"(wh),"r"(high[0][q]));
+                                asm("mad.lo.s32 %0,%1,%2,%3;":"=r"(l1):"r"(d1[q]),"r"(wl),"r"(low[1][q]));
+                                asm("mad.lo.s32 %0,%1,%2,%3;":"=r"(h1):"r"(d1[q]),"r"(wh),"r"(high[1][q]));
+                                low[0][q]=l0;high[0][q]=h0;low[1][q]=l1;high[1][q]=h1;
+                            }else if constexpr(MAD){
+                                int w=toom_weight14<64>(p);
                                 int64_t v0,v1;
                                 asm("mad.wide.s32 %0,%1,%2,%3;"
                                     :"=l"(v0):"r"(d0[q]),"r"(w),"l"(raw[0][q]));
@@ -216,6 +226,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                                     :"=l"(v1):"r"(d1[q]),"r"(w),"l"(raw[1][q]));
                                 raw[0][q]=v0;raw[1][q]=v1;
                             }else{
+                                int w=toom_weight14<64>(p);
                                 raw[0][q]+=int64_t(d0[q])*w;
                                 raw[1][q]+=int64_t(d1[q])*w;
                             }
@@ -226,8 +237,15 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                         int row=wr*16+g+(q>=2?8:0);
                         int col0=AR+wc*32+j*8+2*t+(q&1);
                         int col1=AR+wc*32+(j+1)*8+2*t+(q&1);
-                        prev[j][q]=replay32<MODE,PROFILE>(src[row],src[col0],meta[row].p,meta[col0].p,prev[j][q],raw[0][q],local_stats);
-                        prev[j+1][q]=replay32<MODE,PROFILE>(src[row],src[col1],meta[row].p,meta[col1].p,prev[j+1][q],raw[1][q],local_stats);
+                        int64_t value0,value1;
+                        if constexpr(SPLIT32){
+                            value0=int64_t(low[0][q])+int64_t(high[0][q])*4096ll;
+                            value1=int64_t(low[1][q])+int64_t(high[1][q])*4096ll;
+                        }else{
+                            value0=raw[0][q];value1=raw[1][q];
+                        }
+                        prev[j][q]=replay32<MODE,PROFILE>(src[row],src[col0],meta[row].p,meta[col0].p,prev[j][q],value0,local_stats);
+                        prev[j+1][q]=replay32<MODE,PROFILE>(src[row],src[col1],meta[row].p,meta[col1].p,prev[j+1][q],value1,local_stats);
                     }
                 }
             }else{
@@ -334,5 +352,6 @@ template<int MODE> static bool gate_mode32(const std::vector<uint8_t>& a,const s
 bool cpu_gate32(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,int m,int n,int k){
     return gate_mode32<4>(a,b,m,n,k)&&gate_mode32<5>(a,b,m,n,k)
         &&gate_mode32<8>(a,b,m,n,k)&&gate_mode32<9>(a,b,m,n,k)
-        &&gate_mode32<10>(a,b,m,n,k);
+        &&gate_mode32<10>(a,b,m,n,k)&&gate_mode32<11>(a,b,m,n,k)
+        &&gate_mode32<12>(a,b,m,n,k);
 }
