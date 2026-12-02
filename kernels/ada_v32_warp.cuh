@@ -333,8 +333,16 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                         }else{
                             value0=raw[0][q];value1=raw[1][q];
                         }
-                        prev[j][q]=replay32<MODE,PROFILE>(src[row],src[col0],meta[row].p,meta[col0].p,prev[j][q],value0,local_stats);
-                        prev[j+1][q]=replay32<MODE,PROFILE>(src[row],src[col1],meta[row].p,meta[col1].p,prev[j+1][q],value1,local_stats);
+                        const uint8_t *ar,*br0,*br1;
+                        if constexpr(RAW){
+                            ar=src[row];br0=src[col0];br1=src[col1];
+                        }else{
+                            ar=a+size_t(r0+row)*k+32*s;
+                            br0=b+size_t(c0+col0-AR)*k+32*s;
+                            br1=b+size_t(c0+col1-AR)*k+32*s;
+                        }
+                        prev[j][q]=replay32<MODE,PROFILE>(ar,br0,meta[row].p,meta[col0].p,prev[j][q],value0,local_stats);
+                        prev[j+1][q]=replay32<MODE,PROFILE>(ar,br1,meta[row].p,meta[col1].p,prev[j+1][q],value1,local_stats);
                     }
                 }
             }else{
