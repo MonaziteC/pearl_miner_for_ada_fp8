@@ -45,7 +45,6 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
         std::printf("[V46_RELEASE] baseline=SCAN32_4x2_CHUNK2_ONEHIT_MAD candidates=residue;residue_redux;redux exact_digest_gate=all_tiles auto_select=1\n");
         std::printf("[V47_RELEASE] focus=register_pressure_and_shared_footprint candidates=4x2_residue_single;4x2_onehitmad_single;2x2_residue_single;2x2_onehitmad_single all_tile_digest=1 auto_select=1\n");
         std::printf("[V48_RELEASE] paired_output=retained resource_ablation=metadata;raw_cache;lut_cache schedule_control=serial_full all_tile_digest=1 auto_select=1\n");
-        std::printf("[V49_RELEASE] arithmetic=MODE16_replay46 schedule=single_output resource_ablation=compact_meta;raw_cache;lut_cache same_schedule=1 all_tile_digest=1 auto_select=1\n");
         std::printf("[V50_RELEASE] arithmetic=paired_MODE18_split32_replay46;paired_MODE19_dual_MAD_replay46 schedule_sweep=default;2;4;8_cuda_streams all_tile_digest=1 auto_select=1\n");
     }
     int dc=0,tested=0;ck(cudaGetDeviceCount(&dc));bool fail=false;bool single=selected>=0&&mode!="AUTO";
@@ -327,7 +326,7 @@ int queue_batch28(const std::vector<std::pair<unsigned,std::string>>& batch,cons
         }
     }
     const char* schedule=stream_count==1?"serial_default":stream_count==2?"cuda_streams_2":stream_count==4?"cuda_streams_4":"cuda_streams_8";
-    std::printf("[SCHED50_BEGIN] device=%d first_seq=%u backend=%s policy=%s streams=%u jobs=%zu\n",dev,batch.front().first,mode.c_str(),schedule,stream_count,batch.size());
+    if(sweep50)std::printf("[SCHED50_BEGIN] device=%d first_seq=%u backend=%s policy=%s streams=%u jobs=%zu\n",dev,batch.front().first,mode.c_str(),schedule,stream_count,batch.size());
     auto started=std::chrono::steady_clock::now();
     // Read all metadata before enqueuing, so no filesystem or console work
     // occurs between kernel submissions.
