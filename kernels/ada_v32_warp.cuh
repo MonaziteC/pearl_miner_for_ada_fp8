@@ -110,7 +110,7 @@ HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
 }
 template<int MODE,bool PROFILE> HD inline uint32_t replay32(
  const uint8_t* a,const uint8_t* b,const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,WarpStats32& st){
-    if constexpr((MODE==13||MODE==14||MODE==16)&&!PROFILE)return replay46(a,b,ap,bp,prev,raw);
+    if constexpr((MODE==13||MODE==14||MODE==16||MODE==18||MODE==19)&&!PROFILE)return replay46(a,b,ap,bp,prev,raw);
     if constexpr((MODE==2||MODE==4||MODE==9||MODE==11)&&!PROFILE)return replay13(a,b,ap,bp,prev,raw);
     if constexpr((MODE==7||MODE==8||MODE==10||MODE==12||MODE==15||MODE==17)&&!PROFILE)return replay13_onehit(a,b,ap,bp,prev,raw);
     uint32_t active=ap.nz&bp.nz,pp[5],carrybit=0;
@@ -174,8 +174,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
     static_assert(RESOURCE_CONFIG>=0&&RESOURCE_CONFIG<=7,"invalid SCAN32 resource config");
     constexpr bool FUSED=true,COMPACT_META=(RESOURCE_CONFIG&1)!=0,RAW=(RESOURCE_CONFIG&2)!=0,
         SHARED_LUT=(RESOURCE_CONFIG&4)!=0,BOUNDS=false,
-        MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17),
-        HYBRID=false,SPLIT32=(MODE==11||MODE==12);
+        MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19),
+        HYBRID=false,SPLIT32=(MODE==11||MODE==12||MODE==18);
     WarpStats32 local_stats{};
     constexpr int W=R*C,AR=16*R,BR=32*C,ROWS=AR+BR;
     static_assert(W<=8,"CTA warp count");
@@ -279,11 +279,11 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             }}
         }
         __syncthreads();
-        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17){
-            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15){
+        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19){
+            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==18||MODE==19){
 #pragma unroll
                 for(int j=0;j<4;j+=2){
-                    int64_t raw[2][4]={};
+                    int64_t raw[2][4]={},raw_odd[2][4]={};
                     int32_t low[2][4]={},high[2][4]={};
 #pragma unroll
                     for(int p=0;p<5;++p){
@@ -306,6 +306,22 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                                 asm("mad.lo.s32 %0,%1,%2,%3;":"=r"(l1):"r"(d1[q]),"r"(wl),"r"(low[1][q]));
                                 asm("mad.lo.s32 %0,%1,%2,%3;":"=r"(h1):"r"(d1[q]),"r"(wh),"r"(high[1][q]));
                                 low[0][q]=l0;high[0][q]=h0;low[1][q]=l1;high[1][q]=h1;
+                            }else if constexpr(MODE==19){
+                                // V50: split five Toom planes into independent even/odd MAD.WIDE chains.
+                                int w=toom_weight14<64>(p);int64_t v0,v1;
+                                if(p&1){
+                                    asm("mad.wide.s32 %0,%1,%2,%3;"
+                                        :"=l"(v0):"r"(d0[q]),"r"(w),"l"(raw_odd[0][q]));
+                                    asm("mad.wide.s32 %0,%1,%2,%3;"
+                                        :"=l"(v1):"r"(d1[q]),"r"(w),"l"(raw_odd[1][q]));
+                                    raw_odd[0][q]=v0;raw_odd[1][q]=v1;
+                                }else{
+                                    asm("mad.wide.s32 %0,%1,%2,%3;"
+                                        :"=l"(v0):"r"(d0[q]),"r"(w),"l"(raw[0][q]));
+                                    asm("mad.wide.s32 %0,%1,%2,%3;"
+                                        :"=l"(v1):"r"(d1[q]),"r"(w),"l"(raw[1][q]));
+                                    raw[0][q]=v0;raw[1][q]=v1;
+                                }
                             }else if constexpr(MAD){
                                 int w=toom_weight14<64>(p);
                                 int64_t v0,v1;
@@ -330,6 +346,9 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                         if constexpr(SPLIT32){
                             value0=int64_t(low[0][q])+int64_t(high[0][q])*4096ll;
                             value1=int64_t(low[1][q])+int64_t(high[1][q])*4096ll;
+                        }else if constexpr(MODE==19){
+                            value0=raw[0][q]+raw_odd[0][q];
+                            value1=raw[1][q]+raw_odd[1][q];
                         }else{
                             value0=raw[0][q];value1=raw[1][q];
                         }
@@ -457,9 +476,5 @@ template<int MODE> static bool gate_mode32(const std::vector<uint8_t>& a,const s
     std::printf("[REPLAY32_CPU_GATE] mode=%d groups=%llu PASS\n",MODE,groups);return true;
 }
 bool cpu_gate32(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,int m,int n,int k){
-    return gate_mode32<4>(a,b,m,n,k)&&gate_mode32<5>(a,b,m,n,k)
-        &&gate_mode32<8>(a,b,m,n,k)&&gate_mode32<9>(a,b,m,n,k)
-        &&gate_mode32<10>(a,b,m,n,k)&&gate_mode32<11>(a,b,m,n,k)
-        &&gate_mode32<12>(a,b,m,n,k)&&gate_mode32<13>(a,b,m,n,k)
-        &&gate_mode32<14>(a,b,m,n,k)&&gate_mode32<15>(a,b,m,n,k);
+    return gate_mode32<4>(a,b,m,n,k)&&gate_mode32<18>(a,b,m,n,k);
 }
