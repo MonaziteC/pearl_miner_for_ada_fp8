@@ -52,8 +52,8 @@ HD inline uint32_t replay13_onehit(const uint8_t* a,const uint8_t* b,
 
 template<int MODE,bool PROFILE> HD inline uint32_t replay32(
  const uint8_t* a,const uint8_t* b,const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,WarpStats32& st){
-    if constexpr((MODE==2||MODE==4)&&!PROFILE)return replay13(a,b,ap,bp,prev,raw);
-    if constexpr((MODE==7||MODE==8)&&!PROFILE)return replay13_onehit(a,b,ap,bp,prev,raw);
+    if constexpr((MODE==2||MODE==4||MODE==9)&&!PROFILE)return replay13(a,b,ap,bp,prev,raw);
+    if constexpr((MODE==7||MODE==8||MODE==10)&&!PROFILE)return replay13_onehit(a,b,ap,bp,prev,raw);
     uint32_t active=ap.nz&bp.nz,pp[5],carrybit=0;
 #pragma unroll
     for(int j=0;j<4;++j){uint32_t x=ap.b[j],y=bp.b[j];pp[j]=xor32(x,y,carrybit);carrybit=maj32(x,y,carrybit);}
@@ -103,7 +103,7 @@ template<int R,int C,int MODE,bool PROFILE=false>
 __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
  const Meta15* am,const Meta15* bm,const uint64_t* lut,int m,int n,int k,
  const uint32_t* key,const uint32_t* bound,uint32_t* count,uint32_t* hits,uint32_t* digests,WarpStats32* stats){
-    constexpr int B=64;constexpr bool FUSED=true,RAW=true,BOUNDS=false,MAD=false,HYBRID=false,SPLIT32=false;
+    constexpr int B=64;constexpr bool FUSED=true,RAW=true,BOUNDS=false,MAD=(MODE==9||MODE==10),HYBRID=false,SPLIT32=false;
     WarpStats32 local_stats{};
     constexpr int W=R*C,AR=16*R,BR=32*C,ROWS=AR+BR;
     static_assert(W<=8,"CTA warp count");
@@ -190,8 +190,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             }}
         }
         __syncthreads();
-        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8){
-            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8){
+        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10){
+            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10){
 #pragma unroll
                 for(int j=0;j<4;j+=2){
                     int64_t raw[2][4]={};
@@ -206,8 +206,19 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
 #pragma unroll
                         for(int q=0;q<4;++q){
                             int w=toom_weight14<64>(p);
-                            raw[0][q]+=int64_t(d0[q])*w;
-                            raw[1][q]+=int64_t(d1[q])*w;
+                            if constexpr(MAD){
+                                // Explicit signed 32x32 -> 64-bit multiply-add.
+                                // Keep the two adjacent-column accumulators independent.
+                                int64_t v0,v1;
+                                asm("mad.wide.s32 %0,%1,%2,%3;"
+                                    :"=l"(v0):"r"(d0[q]),"r"(w),"l"(raw[0][q]));
+                                asm("mad.wide.s32 %0,%1,%2,%3;"
+                                    :"=l"(v1):"r"(d1[q]),"r"(w),"l"(raw[1][q]));
+                                raw[0][q]=v0;raw[1][q]=v1;
+                            }else{
+                                raw[0][q]+=int64_t(d0[q])*w;
+                                raw[1][q]+=int64_t(d1[q])*w;
+                            }
                         }
                     }
 #pragma unroll
@@ -321,5 +332,7 @@ template<int MODE> static bool gate_mode32(const std::vector<uint8_t>& a,const s
     std::printf("[REPLAY32_CPU_GATE] mode=%d groups=%llu PASS\n",MODE,groups);return true;
 }
 bool cpu_gate32(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,int m,int n,int k){
-    return gate_mode32<4>(a,b,m,n,k)&&gate_mode32<5>(a,b,m,n,k);
+    return gate_mode32<4>(a,b,m,n,k)&&gate_mode32<5>(a,b,m,n,k)
+        &&gate_mode32<8>(a,b,m,n,k)&&gate_mode32<9>(a,b,m,n,k)
+        &&gate_mode32<10>(a,b,m,n,k);
 }
