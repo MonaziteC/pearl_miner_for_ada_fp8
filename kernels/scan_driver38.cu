@@ -196,7 +196,7 @@ static int gpu_loop26(int dev){
 }
 
 extern "C" __declspec(dllexport) unsigned int pm_payload_abi_version(void){return 1u;}
-extern "C" __declspec(dllexport) unsigned int pm_payload_algorithm_version(void){return 53u;}
+extern "C" __declspec(dllexport) unsigned int pm_payload_algorithm_version(void){return 54u;}
 extern "C" __declspec(dllexport) int pm_payload_run(int argc,char** argv){
  std::setvbuf(stdout,nullptr,_IONBF,0);std::setvbuf(stderr,nullptr,_IONBF,0);
  try{
@@ -216,6 +216,6 @@ extern "C" __declspec(dllexport) int pm_payload_run(int argc,char** argv){
     if(argc==6&&std::string(argv[1])=="--scan-worker")return production_scan21(argv[2],false,argv[3],std::stoi(argv[4]),argv[5]);
     if(argc==4&&std::string(argv[1])=="--scan")return production_scan21(argv[2],false,argv[3]);
     if(argc==3&&std::string(argv[1])=="--scan-cpu")return production_scan21(argv[2],true,"");
-    throw std::runtime_error("V53 release supports --list-gpus, --scan-cpu, --scan, --scan-worker, --gpu-loop26, --noise-loop25, --scan-loop25 only");
+    throw std::runtime_error("V54 release supports --list-gpus, --scan-cpu, --scan, --scan-worker, --gpu-loop26, --noise-loop25, --scan-loop25 only");
  }catch(const std::exception& e){std::fprintf(stderr,"[ERROR] %s\n",e.what());return 1;}
 }

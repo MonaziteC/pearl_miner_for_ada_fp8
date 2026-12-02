@@ -12,66 +12,74 @@ struct ScanBuffers25{
 };
 
 static void pack41(const uint8_t* src,uint32_t* dst,size_t bytes){int groups=int(bytes/32);scan_launch32(scan_ref32("prepack41"),(groups*8+255)/256,256,src,dst,groups);ck(cudaGetLastError());}
-// Sample real, resident production operands. Not a production candidate or pool benchmark.
-static void run_lab53(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,const uint8_t* da,const uint8_t* db,int m,int n,int k){
-    constexpr int chains=256,steps=8,groups=chains*steps,words=groups*128;
-    if(a.size()!=size_t(m)*k||b.size()!=size_t(n)*k)throw std::runtime_error("V53 lab requires real calibration operands");
-    std::vector<int64_t> raw(words),got(words);
-    std::vector<uint32_t> calls(groups),chain_ref(chains*128);
-    uint64_t span16[29]={},span32[29]={};
-    auto operands=[&](int chain,int step,int lane,int q){
-        int nt=n/8,tile=(chain*7919)%((m/16)*nt);
-        int r=tile/nt*16+(lane>>2)+(q>=2?8:0),c=tile%nt*8+2*(lane&3)+(q&1);
-        int off=32*((chain*37)%(k/32-steps+1)+step);
-        return std::make_pair(a.data()+size_t(r)*k+off,b.data()+size_t(c)*k+off);
-    };
-    for(int ch=0;ch<chains;++ch)for(int lane=0;lane<32;++lane)for(int q=0;q<4;++q){
-        uint32_t prev=0;
-        for(int step=0;step<steps;++step){
-            auto p=operands(ch,step,lane,q);int64_t d=0;int lo=99,hi=-99,clo=99,chi=-99;
-            for(int j=0;j<32;++j){
-                int x=fixed_fp8(p.first[j]),y=fixed_fp8(p.second[j]);d+=int64_t(x)*y;
-                if(x&&y){int ea=(p.first[j]>>3)&15,eb=(p.second[j]>>3)&15,e=(ea?ea:1)+(eb?eb:1);lo=std::min(lo,e);hi=std::max(hi,e);clo=std::min(clo,e);chi=std::max(chi,e);}
-                if(j==15||j==31){++span16[chi>=clo?chi-clo:0];clo=99;chi=-99;}
-            }
-            ++span32[hi>=lo?hi-lo:0];
-            raw[size_t(ch*steps+step)*128+4*lane+q]=d;prev=group(p.first,p.second,prev);
-        }
-        chain_ref[ch*128+4*lane+q]=prev;
-    }
-    uint64_t safe16=span16[0]+span16[1]+span16[2],safe32=span32[0];
-    std::printf("[V53_LAB_BEGIN] real_operands=1 chains=%d steps=%d raw_dots=%d span16_le2=%llu/%llu span32_eq0=%llu/%llu diagnostic_only=1\n",chains,steps,words,(unsigned long long)safe16,(unsigned long long)(2ull*words),(unsigned long long)safe32,(unsigned long long)words);
-    Buffer<int64_t> out(words);Buffer<uint32_t> dcall(groups);Timer timer;
-    const char* names[]={"EBP_K16_BAND2","EBP_K32_BAND1","SPARSE_COMPLEMENT_FIXED","SPARSE_COMPLEMENT_RANKED","SPARSE_EBP_BAND2","SEARCHED_FP8_DIGITS"};
-    const char* funcs[]={"lab53<0>","lab53<1>","lab53<2>","lab53<3>","lab53<4>","lab53<5>"};
-    for(int mode=0;mode<6;++mode){
-        auto fn=scan_ref32(funcs[mode]);cudaFuncAttributes at{};int occ=0;
-        cudaError_t rc=cudaFuncGetAttributes(&at,fn);
-        if(rc==cudaSuccess)rc=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ,fn,128,0);
-        if(rc!=cudaSuccess||!occ){std::printf("[V53_LAB_SKIP] mode=%s error=%s\n",names[mode],cudaGetErrorString(rc));cudaGetLastError();continue;}
-        auto launch=[&](){scan_launch32(fn,(groups+3)/4,128,da,db,m,n,k,chains,steps,out.p,dcall.p);ck(cudaGetLastError());};
-        launch();ck(cudaDeviceSynchronize());
-        float ms[3]={};for(int i=0;i<3;++i){ck(cudaEventRecord(timer.a));launch();ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));ck(cudaEventElapsedTime(ms+i,timer.a,timer.b));}std::sort(ms,ms+3);
-        ck(cudaMemcpy(got.data(),out.p,words*sizeof(int64_t),cudaMemcpyDeviceToHost));ck(cudaMemcpy(calls.data(),dcall.p,groups*4,cudaMemcpyDeviceToHost));
-        uint64_t bad=0,chain_bad=0,step_bad=0,maxerr=0,mmacalls=0;uint32_t maxcalls=0;
-        for(int i=0;i<words;++i){if(raw[i]!=got[i])++bad;int64_t delta=raw[i]-got[i];uint64_t mag=uint64_t(delta<0?-delta:delta);maxerr=std::max(maxerr,mag);}
-        for(auto x:calls){mmacalls+=x;maxcalls=std::max(maxcalls,x);}
-        for(int ch=0;ch<chains;++ch)for(int lane=0;lane<32;++lane)for(int q=0;q<4;++q){
-            uint32_t prev=0,ref=0;
-            for(int step=0;step<steps;++step){
-                auto p=operands(ch,step,lane,q);
-                prev=plane_replay(p.first,p.second,make_planes(p.first),make_planes(p.second),prev,got[size_t(ch*steps+step)*128+4*lane+q]);
-                ref=group(p.first,p.second,ref);step_bad+=prev!=ref;
-            }
-            chain_bad+=prev!=chain_ref[ch*128+4*lane+q];
-        }
-        double t=ms[1]>0?double(words)*32/(double(ms[1])*1e9):0;
-        std::printf("[V53_LAB] mode=%s raw_dots=%d raw_bad=%llu step_bad=%llu chain_bad=%llu max_raw_error=%llu mmas_per_tile_k32=%.3f max_mmas=%u ms=%.6f raw_TMAC_s=%.6f regs=%d active_cta=%d arithmetic_gate=%s screening=%s NOT_MINING\n",
-           names[mode],words,(unsigned long long)bad,(unsigned long long)step_bad,(unsigned long long)chain_bad,(unsigned long long)maxerr,double(mmacalls)/groups,maxcalls,ms[1],t,at.numRegs,occ,(bad||step_bad||chain_bad)?"FAIL":"PASS",(bad||step_bad||chain_bad||t<3.74)?"PARK":"FOLLOWUP_ONLY");
-    }
-    std::printf("[V53_LAB_END] new_paths_diagnostic_only=1 production_gate_required=1\n");
-}
 
+// Diagnostic-only clock64 sampling inside the unchanged MODE18 dataflow.
+// One of every 16 K32 iterations is sampled; no arithmetic operation is removed.
+static bool run_pipeline_diag(ScanBuffers25& z,int m,int n,int k,int dev,
+ const std::vector<uint32_t>& expected_digest,const std::vector<uint32_t>& expected_hits){
+ try{
+    constexpr int threads=256,stages=8;
+    const int blocks=(m/64)*(n/64),tiles=(m/16)*(n/32),ng=k/32,sampled=(ng+15)/16;
+    if(expected_digest.size()!=size_t(tiles)*8)throw std::runtime_error("pipeline expected digest size");
+    const void* prod=scan_ref32("ada_scan32<4,2,18,false,6>");
+    const void* prof=scan_ref32("ada_scan32<4,2,18,false,6,true>");
+    cudaFuncAttributes pa{},da{};int po=0,doo=0;
+    ck(cudaFuncGetAttributes(&pa,prod));ck(cudaFuncGetAttributes(&da,prof));
+    ck(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&po,prod,threads,0));
+    ck(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&doo,prof,threads,0));
+    std::printf("[PIPELINE_RESOURCE] device=%d production_regs=%d production_shared=%zu production_active_cta=%d diagnostic_regs=%d diagnostic_shared=%zu diagnostic_active_cta=%d local_prod=%zu local_diag=%zu\n",
+        dev,pa.numRegs,pa.sharedSizeBytes,po,da.numRegs,da.sharedSizeBytes,doo,pa.localSizeBytes,da.localSizeBytes);
+    Buffer<uint32_t> profile(size_t(blocks)*threads*stages);
+    ck(cudaMemsetAsync(z.count.p,0,sizeof(uint32_t)));
+    ck(cudaMemsetAsync(z.dig.p,0,size_t(tiles)*8*sizeof(uint32_t)));
+    Timer timer;ck(cudaEventRecord(timer.a));
+    scan_launch32(prof,dim3(blocks),dim3(threads),z.da.p,z.db.p,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,
+        m,n,k,z.dk.p,z.dt.p,z.count.p,z.hits.p,z.dig.p,nullptr,profile.p);
+    ck(cudaGetLastError());ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));
+    float ms=0;ck(cudaEventElapsedTime(&ms,timer.a,timer.b));
+    std::vector<uint32_t> got(size_t(tiles)*8);ck(cudaMemcpy(got.data(),z.dig.p,got.size()*4,cudaMemcpyDeviceToHost));
+    uint32_t count=0;ck(cudaMemcpy(&count,z.count.p,4,cudaMemcpyDeviceToHost));
+    if(count>uint32_t(tiles))throw std::runtime_error("pipeline hit overflow");
+    std::vector<uint32_t> hits(count);if(count)ck(cudaMemcpy(hits.data(),z.hits.p,size_t(count)*4,cudaMemcpyDeviceToHost));
+    std::sort(hits.begin(),hits.end());
+    uint64_t bad_words=0;for(size_t i=0;i<got.size();++i)bad_words+=got[i]!=expected_digest[i];
+    bool hit_match=hits==expected_hits;
+    std::printf("[PIPELINE_GATE] device=%d all_tiles=%d digest_words=%zu bad_words=%llu hits=%u hit_set_match=%d %s\n",
+        dev,tiles,got.size(),(unsigned long long)bad_words,count,int(hit_match),(bad_words||!hit_match)?"FAIL":"PASS");
+    if(bad_words||!hit_match)return false;
+    std::vector<uint32_t> raw(size_t(blocks)*threads*stages);
+    ck(cudaMemcpy(raw.data(),profile.p,raw.size()*4,cudaMemcpyDeviceToHost));
+    std::vector<std::vector<uint64_t>> dist(stages);
+    for(int s=0;s<stages;++s){
+        dist[s].resize(blocks);
+        for(int b=0;b<blocks;++b){
+            uint32_t mx=0;
+            for(int t=0;t<threads;++t)mx=std::max(mx,raw[(size_t(b)*threads+t)*stages+s]);
+            uint64_t v=mx;
+            if(s>=1&&s<=5&&sampled)v=v*uint64_t(ng)/uint64_t(sampled);
+            dist[s][b]=v;
+        }
+        std::sort(dist[s].begin(),dist[s].end());
+    }
+    const char* names[stages]={"shared_lut_once","load_encode_shared_stage","toom_fragment_and_mma","split32_accumulate_reconstruct","replay46_exact_correction","inter_k32_barrier","fold_and_shuffle","blake3_jackpot"};
+    uint64_t med[stages]={},sum=0;
+    auto q=[&](const std::vector<uint64_t>& v,unsigned p){return v[(v.size()-1)*p/100];};
+    for(int s=0;s<stages;++s){med[s]=q(dist[s],50);sum+=med[s];}
+    std::printf("[PIPELINE_PROFILE] device=%d mode=MODE18 kernel_ms=%.6f ctas=%d threads=%d total_k32=%d sample_stride=16 sampled_k32=%d timing_scope=per_thread_max_per_cta estimated_loop_cycles_scaled=1\n",
+        dev,ms,blocks,threads,ng,sampled);
+    for(int s=0;s<stages;++s){
+        std::printf("[PIPELINE_STAGE] device=%d name=%s cta_p50_cycles=%llu cta_p90_cycles=%llu cta_p99_cycles=%llu cta_max_cycles=%llu share_of_median_sum_pct=%.2f\n",
+            dev,names[s],(unsigned long long)med[s],(unsigned long long)q(dist[s],90),
+            (unsigned long long)q(dist[s],99),(unsigned long long)dist[s].back(),
+            sum?100.0*double(med[s])/double(sum):0.0);
+    }
+    if(po!=doo)std::printf("[PIPELINE_RESOURCE_WARN] production_active_cta=%d diagnostic_active_cta=%d stage_cycle_shares_are_indicative_only\n",po,doo);
+    std::printf("[PIPELINE_END] production_kernel_unchanged=1 diagnostic_only=1 digest_gate=PASS\n");
+    return true;
+ }catch(const std::exception& e){
+    std::printf("[PIPELINE_SKIP] device=%d reason=%s\n",dev,e.what());return false;
+ }
+}
 int production_scan21(const std::string& dir,bool cpu,const std::string& results,int selected,const std::string& mode,const ResidentJob27* job){
     auto params=read(dir+"/params.bin",84);
     if(std::memcmp(params.data(),"PRLSCN01",8))throw std::runtime_error("bad production bundle");
@@ -99,7 +107,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     if(bad)return 4;
     if(cpu)return cpu_gate32(a,b,m,n,k)&&weight_gate28<64>(toom_table14<64>())?0:4;
     if(calibration){
-        std::printf("[V53_RELEASE] exact=MODE4;MODE18 native_control=V42_2x2 lab=EBP_K16;EBP_K32;SPARSE_FIXED;SPARSE_RANKED;SPARSE_EBP;SEARCHED_FP8 all_tile_digest=1\n");
+        std::printf("[V54_RELEASE] exact=MODE4;MODE18 native_control=V42_2x2 diagnostic=MODE18_PIPELINE_CLOCK64 all_tile_digest=1 v53_lab_payload=removed\\n");
     }
     int dc=0,tested=0;ck(cudaGetDeviceCount(&dc));bool fail=false;bool single=selected>=0&&mode!="AUTO";
     std::vector<uint32_t> cross;
@@ -219,15 +227,17 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
             test("F780_NATIVE", [&](){ck(cudaError_t(pm_f780_pack(da.p,ad.p,m,k,0,nullptr)));if(!reuse_b)ck(cudaError_t(pm_f780_pack(db.p,bd.p,n,k,1,nullptr)));},
               [&](uint32_t* d){ck(cudaError_t(pm_f780_launch(ad.p,bd.p,m,n,k,dk.p,dt.p,count.p,hits.p,tiles,d,0,nullptr,nullptr)));});
         }else{
-            if(eligible("SCAN32_4x2_CHUNK2",scan_ref32("ada_scan32<4,2,4,false>"),256))test("SCAN32_4x2_CHUNK2",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<4,2,4,false>"),(m/64)*(n/64),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr);ck(cudaGetLastError());},true);
+            if(eligible("SCAN32_4x2_CHUNK2",scan_ref32("ada_scan32<4,2,4,false>"),256))test("SCAN32_4x2_CHUNK2",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<4,2,4,false>"),(m/64)*(n/64),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr,nullptr);ck(cudaGetLastError());},true);
             if(eligible("SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR",scan_ref32("ada_scan32<4,2,18,false,6>"),256))
-                test("SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<4,2,18,false,6>"),(m/64)*(n/64),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr);ck(cudaGetLastError());},true);
-            if(calibration)run_lab53(a,b,da.p,db.p,m,n,k);
+                test("SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<4,2,18,false,6>"),(m/64)*(n/64),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr,nullptr);ck(cudaGetLastError());},true);
             if(eligible("SCAN42_FP8_H_CRT3_PREPACK_2x2",scan_ref32("ada_scan42_h<2,2>"),128)){
                 z.ensure41(asize,bsize);
                 test("SCAN42_FP8_H_CRT3_PREPACK_2x2",[&](){pack41(da.p,z.pa41->p,asize);if(!reuse_b)pack41(db.p,z.pb41->p,bsize);},
                     [&](uint32_t* d){ck(cudaMemsetAsync(z.fallback41.p,0,4));scan_launch32(scan_ref32("ada_scan42_h<2,2>"),(m/32)*(n/64),128,da.p,db.p,z.pa41->p,z.pb41->p,m,n,k,dk.p,dt.p,count.p,hits.p,d,z.fallback41.p);ck(cudaGetLastError());});
             }
+        }
+        if(!native&&calibration&&!bestdig.empty()){
+            if(!run_pipeline_diag(z,m,n,k,dev,bestdig,besthits))fail=true;
         }
         if(bestdig.empty()){fail=true;continue;}
         if(single)z.packed_mode=mode;else z.packed_mode.clear();
@@ -318,8 +328,8 @@ int queue_batch28(const std::vector<std::pair<unsigned,std::string>>& batch,cons
             ck(cudaError_t(pm_f780_launch(z.ad.p,z.bd.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,tiles,slot.dig.p,0,nullptr,nullptr)));
             break;
         }
-        if(mode=="SCAN32_4x2_CHUNK2"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan32<4,2,4,false>"),(m/64)*(n/64),256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr);ck(cudaGetLastError());break;}
-        if(mode=="SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan32<4,2,18,false,6>"),(m/64)*(n/64),256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr);ck(cudaGetLastError());break;}
+        if(mode=="SCAN32_4x2_CHUNK2"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan32<4,2,4,false>"),(m/64)*(n/64),256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);ck(cudaGetLastError());break;}
+        if(mode=="SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan32<4,2,18,false,6>"),(m/64)*(n/64),256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);ck(cudaGetLastError());break;}
         throw std::runtime_error("unmapped calibrated backend: "+mode);
         } while(false);
         ck(cudaEventRecord(slot.time.b));z.last_b27=job.b;z.packed_mode=mode;

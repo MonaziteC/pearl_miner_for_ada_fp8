@@ -165,18 +165,21 @@ template<> struct SharedMeta32<true>{ExpPlanes p;};
 // CONFIG bits isolate V47 resource changes without changing the arithmetic mode:
 // bit 0 = compact shared metadata; bit 1 = retain raw bytes in shared memory;
 // bit 2 = stage the LUT in shared memory instead of using __ldg().
-template<int R,int C,int MODE,bool PROFILE=false,int CONFIG=-1>
+template<int R,int C,int MODE,bool PROFILE=false,int CONFIG=-1,bool PIPELINE_DIAG=false>
 __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
  const Meta15* am,const Meta15* bm,const uint64_t* lut,int m,int n,int k,
- const uint32_t* key,const uint32_t* bound,uint32_t* count,uint32_t* hits,uint32_t* digests,WarpStats32* stats){
+ const uint32_t* key,const uint32_t* bound,uint32_t* count,uint32_t* hits,uint32_t* digests,WarpStats32* stats,uint32_t* pipeline_diag){
     constexpr int B=64;
     constexpr int RESOURCE_CONFIG=(CONFIG<0)?(MODE>=16?1:6):CONFIG;
     static_assert(RESOURCE_CONFIG>=0&&RESOURCE_CONFIG<=7,"invalid SCAN32 resource config");
+    static_assert(!PIPELINE_DIAG||(R==4&&C==2&&MODE==18&&!PROFILE&&RESOURCE_CONFIG==6),
+        "pipeline diagnostics are restricted to V50 MODE18 4x2 CONFIG6");
     constexpr bool FUSED=true,COMPACT_META=(RESOURCE_CONFIG&1)!=0,RAW=(RESOURCE_CONFIG&2)!=0,
         SHARED_LUT=(RESOURCE_CONFIG&4)!=0,BOUNDS=false,
         MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19),
         HYBRID=false,SPLIT32=(MODE==11||MODE==12||MODE==18);
     WarpStats32 local_stats{};
+    uint32_t diag_cycles[8]={},diag_clock=0;
     constexpr int W=R*C,AR=16*R,BR=32*C,ROWS=AR+BR;
     static_assert(W<=8,"CTA warp count");
     __shared__ __align__(16) uint8_t enc[5][ROWS][32];
@@ -190,12 +193,16 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
     int tr=r0/16+wr,tc=c0/32+wc,r=16*tr,c=32*tc;
     int ng=k/32;
     if(cb>=nc)return;
+    if constexpr(PIPELINE_DIAG)diag_clock=uint32_t(clock64());
     if constexpr(SHARED_LUT){
         for(int i=threadIdx.x;i<256;i+=W*32)table[i]=lut[i];
         __syncthreads();
     }
+    if constexpr(PIPELINE_DIAG)diag_cycles[0]=uint32_t(clock64())-diag_clock;
     uint32_t prev[4][4]={};
     for(int s=0;s<ng;++s){
+        bool diag_sample=(s&15)==0;
+        if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
         if (FUSED){
             // Vector loads + packed exponent bitplanes (V20 proven operation).
             int part=lane&7,sub=lane>>3;
@@ -279,6 +286,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             }}
         }
         __syncthreads();
+        if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[1]+=uint32_t(clock64())-diag_clock;
         if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19){
             if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==18||MODE==19){
 #pragma unroll
@@ -289,10 +297,13 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                     for(int p=0;p<5;++p){
                         // A fragment is invariant across adjacent output columns.
                         // Load it once, then issue both B-side MMA operations.
+                        if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
                         auto af=adj_a8(&enc[p][wr*16+g][4*t],32);
                         auto bf0=adj_b8(&enc[p][AR+wc*32+j*8+g][4*t]);
                         auto bf1=adj_b8(&enc[p][AR+wc*32+(j+1)*8+g][4*t]);
                         int d0[4]={},d1[4]={};adj_mma8(af,bf0,d0);adj_mma8(af,bf1,d1);
+                        if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[2]+=uint32_t(clock64())-diag_clock;
+                        if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
 #pragma unroll
                         for(int q=0;q<4;++q){
                             if constexpr(SPLIT32){
@@ -336,12 +347,14 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                                 raw[1][q]+=int64_t(d1[q])*w;
                             }
                         }
+                        if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[3]+=uint32_t(clock64())-diag_clock;
                     }
 #pragma unroll
                     for(int q=0;q<4;++q){
                         int row=wr*16+g+(q>=2?8:0);
                         int col0=AR+wc*32+j*8+2*t+(q&1);
                         int col1=AR+wc*32+(j+1)*8+2*t+(q&1);
+                        if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
                         int64_t value0,value1;
                         if constexpr(SPLIT32){
                             value0=int64_t(low[0][q])+int64_t(high[0][q])*4096ll;
@@ -352,6 +365,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                         }else{
                             value0=raw[0][q];value1=raw[1][q];
                         }
+                        if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[3]+=uint32_t(clock64())-diag_clock;
                         const uint8_t *ar,*br0,*br1;
                         if constexpr(RAW){
                             ar=src[row];br0=src[col0];br1=src[col1];
@@ -360,8 +374,10 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                             br0=b+size_t(c0+col0-AR)*k+32*s;
                             br1=b+size_t(c0+col1-AR)*k+32*s;
                         }
+                        if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
                         prev[j][q]=replay32<MODE,PROFILE>(ar,br0,meta[row].p,meta[col0].p,prev[j][q],value0,local_stats);
                         prev[j+1][q]=replay32<MODE,PROFILE>(ar,br1,meta[row].p,meta[col1].p,prev[j+1][q],value1,local_stats);
+                        if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[4]+=uint32_t(clock64())-diag_clock;
                     }
                 }
             }else{
@@ -421,7 +437,9 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             prev[j][q]=replay32<MODE,PROFILE>(ar,br,aa.p,bb.p,prev[j][q],value,local_stats);
         }
         }
+        if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
         __syncthreads();
+        if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[5]+=uint32_t(clock64())-diag_clock;
     }
         if constexpr(PROFILE)if(lane==0&&stats){
             atomicAdd(&stats->calls,local_stats.calls);atomicAdd(&stats->all_clear,local_stats.all_clear);
@@ -430,6 +448,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             atomicAdd(&stats->carry_all,local_stats.carry_all);atomicAdd(&stats->carry_lanes,local_stats.carry_lanes);
         }
         // Row fold across four lanes in precisely the official column order.
+        if constexpr(PIPELINE_DIAG)diag_clock=uint32_t(clock64());
         uint32_t lo=0,hi=0;
 #pragma unroll
         for(int j=0;j<4;++j)for(int v=0;v<4;++v){
@@ -439,12 +458,18 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
         uint32_t words[16];
 #pragma unroll
         for(int i=0;i<8;++i){words[i]=__shfl_sync(0xffffffffu,lo,4*i);words[8+i]=__shfl_sync(0xffffffffu,hi,4*i);}
+        if constexpr(PIPELINE_DIAG){diag_cycles[6]=uint32_t(clock64())-diag_clock;diag_clock=uint32_t(clock64());}
         if(lane==0){
             uint32_t d[8],kk[8];for(int i=0;i<8;++i)kk[i]=key[i];blake3_keyed64(kk,words,d);
             size_t id=size_t(tr)*(n/32)+tc;
             if(digests)for(int i=0;i<8;++i)digests[id*8+i]=d[i];
             bool ok=true;for(int i=7;i>=0;--i){if(d[i]>bound[i]){ok=false;break;}if(d[i]<bound[i])break;}
             if(ok){uint32_t x=atomicAdd(count,1u);if(x<uint32_t((m/16)*(n/32)))hits[x]=(uint32_t(tr)<<16)|uint32_t(tc);}
+        }
+        if constexpr(PIPELINE_DIAG){
+            diag_cycles[7]=lane==0?uint32_t(clock64())-diag_clock:0u;
+            size_t base=(size_t(blockIdx.x)*blockDim.x+threadIdx.x)*8;
+            for(int i=0;i<8;++i)pipeline_diag[base+i]=diag_cycles[i];
         }
 }
 

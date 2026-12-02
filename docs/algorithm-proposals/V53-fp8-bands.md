@@ -6,3 +6,8 @@ Decision APPROVE_FOR_TEST, diagnostic only until a full production correctness a
 - Measured history: MODE18 1.869899 full TMAC/s, V42 2x2 1.265565, V51 0.214822 with 45.15% fallback, V52 GPU outcome unknown. Avoid CRT sweeps and prior resource ablations.
 - Test actual uploaded production A/B from fresh calibration. 256 dispersed 16x8 tiles, 8 consecutive K32 steps each; check every raw dot independently on CPU and reconstruct BW carry using original per-term truncation. Report raw-only GPU median effective TMAC/s, MMA count, mismatches, sampled chain mismatch, not production or mining performance. No production admission for unproven experimental paths. Stop if arithmetic-only throughput below 3.74 TMAC/s or any mismatch. MODE4 independent reference, MODE18 performance baseline, best V42 native control (only one), F780 native SM120. Preserve original protocol and full digest gates on production paths.
 - After execution append real GPU results; CI build is not hardware validation.
+
+
+## Outcome update — 2026-12-03
+
+The user reports that all six V53 diagnostic paths measured below 1 TMAC/s, with very few exceeding 0.5 TMAC/s. Treat all six as PARKED for performance; do not rerun or repackage them. The raw result log was not available in the Library for independent parsing during V54 preparation, so this is explicitly a user-reported outcome, not an independently re-derived measurement. V54 removes the six V53 lab kernels and generated encoding table from the payload; their historical source and proposal remain in the repository for audit only.

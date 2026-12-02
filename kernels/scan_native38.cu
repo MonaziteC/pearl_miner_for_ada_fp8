@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: ISC
-// V53: one retained native CRT3 control and new FP8 lab kernels only.
+// V54: retained native CRT3 control only; rejected V53 lab kernels are not packaged.
 #include "scan_common.cuh"
 template<int P> __device__ __forceinline__ int digit39(int x){
     int r=x%P;return r>P/2?r-P:r<-P/2?r+P:r;
@@ -227,132 +227,8 @@ __device__ __forceinline__ void mma39(const AFrag& a,const BFrag& b,float* d){
  }
 
 
-#include "v53_encoding.cuh"
-__device__ __forceinline__ uint32_t band53(uint32_t x,int band,int width){
-    uint32_t y=0;
-#pragma unroll
-    for(int i=0;i<4;++i){uint8_t v=uint8_t(x>>(8*i));int e=(v>>3)&15;e=e?e:1;
-        if((v&127)&&((e-1)/width)==band)y|=uint32_t(v)<<(8*i);}
-    return y;
-}
-__device__ __forceinline__ uint32_t mask53(uint32_t x,int width){
-    uint32_t m=0;
-#pragma unroll
-    for(int i=0;i<4;++i){uint8_t v=uint8_t(x>>(8*i));int e=(v>>3)&15;e=e?e:1;if(v&127)m|=1u<<((e-1)/width);}
-    return m;
-}
-__device__ __forceinline__ void mma16_53(uint32_t a0,uint32_t a1,uint32_t b,float* d){
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.e4m3.e4m3.f32 {%0,%1,%2,%3},{%4,%5},{%6},{%0,%1,%2,%3};"
-     : "+f"(d[0]),"+f"(d[1]),"+f"(d[2]),"+f"(d[3]):"r"(a0),"r"(a1),"r"(b));
-}
-__device__ __forceinline__ void sparse53(uint32_t a0,uint32_t a1,uint32_t b0,uint32_t b1,uint32_t meta,float* d){
-    uint32_t z=0;
-    asm volatile("mma.sp.sync.aligned.m16n8k64.row.col.f32.e4m3.e4m3.f32 {%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9,%10,%11},{%0,%1,%2,%3},%12,0x0;"
-      : "+f"(d[0]),"+f"(d[1]),"+f"(d[2]),"+f"(d[3])
-      : "r"(a0),"r"(a1),"r"(z),"r"(z),"r"(b0),"r"(b1),"r"(z),"r"(z),"r"(meta));
-}
-// Fixed 2:4 complement: compress indices 0,1 or 2,3 from each quartet.
-__device__ __forceinline__ uint32_t compress53(uint32_t x,uint32_t y,int part){
-    int sh=16*part;return ((x>>sh)&65535u)|(((y>>sh)&65535u)<<16);
-}
-__device__ __forceinline__ uint32_t digits53(uint32_t x,int p){
-    uint32_t y=0;
-#pragma unroll
-    for(int i=0;i<4;++i)y|=uint32_t(v53_digits[uint8_t(x>>(8*i))][p])<<(8*i);
-    return y;
-}
-__device__ __forceinline__ void add53(int64_t* sums,float* f){
-#pragma unroll
-    for(int q=0;q<4;++q)sums[q]+=__float2ll_rn(f[q]*262144.0f);
-}
-// One warp computes a complete 16x8 tile at one sampled K32 step.
-// Mode 0: EBP K16 width2; 1: EBP K32 width1; 2: fixed sparse complement;
-// 3: magnitude-ranked tile-shared quartet permutation + sparse;
-// 4: sparse complement + EBP width2; 5: searched exact digit cross products.
-template<int MODE> __global__ void lab53(const uint8_t* a,const uint8_t* b,int m,int n,int k,int chains,int steps,int64_t* out,uint32_t* calls){
-    int lane=threadIdx.x&31,g=lane>>2,t=lane&3;
-    int id=blockIdx.x*(blockDim.x/32)+threadIdx.x/32;
-    if(id>=chains*steps)return;
-    int chain=id/steps,step=id%steps,nt=n/8,tile=(chain*7919)%((m/16)*nt);
-    int r=tile/nt*16,c=tile%nt*8,off=32*((chain*37)%(k/32-steps+1)+step);
-    const uint8_t* ar=a+size_t(r+g)*k+off;
-    const uint8_t* br=b+size_t(c+g)*k+off;
-    AFrag af=adj_a8(ar+4*t,k); BFrag bf=adj_b8(br+4*t);
-    int64_t sums[4]={};uint32_t count=0;
-    if constexpr(MODE==0||MODE==1){
-        constexpr int width=MODE==0?2:1;
-        constexpr int halves=MODE==0?2:1;
-        for(int h=0;h<halves;++h){
-            uint32_t ma=0,mb=0;
-            if constexpr(MODE==0){ma=mask53(af.v[2*h],width)|mask53(af.v[2*h+1],width);mb=mask53(bf.v[h],width);}
-            else{for(int i=0;i<4;++i)ma|=mask53(af.v[i],width);for(int i=0;i<2;++i)mb|=mask53(bf.v[i],width);}
-            ma=__reduce_or_sync(0xffffffffu,ma);mb=__reduce_or_sync(0xffffffffu,mb);
-            for(uint32_t aa=ma;aa;aa&=aa-1){int p=__ffs(aa)-1;
-                for(uint32_t bb=mb;bb;bb&=bb-1){int q=__ffs(bb)-1;float f[4]={};
-                    if constexpr(MODE==0)mma16_53(band53(af.v[2*h],p,width),band53(af.v[2*h+1],p,width),band53(bf.v[h],q,width),f);
-                    else{AFrag x;BFrag y;for(int i=0;i<4;++i)x.v[i]=band53(af.v[i],p,width);for(int i=0;i<2;++i)y.v[i]=band53(bf.v[i],q,width);mma39(x,y,f);}
-                    add53(sums,f);++count;
-                }
-            }
-        }
-    }else if constexpr(MODE==2||MODE==3||MODE==4){
-        // For the ranked path, choose a common permutation for every A row
-        // and B column in a warp tile. Thus all original products survive.
-        uint32_t perm=0xe4u;
-        if constexpr(MODE==3){
-            if(lane<8){int score[4]={},idx[4]={0,1,2,3};
-                for(int i=0;i<16;++i)for(int j=0;j<4;++j)score[j]+=a[size_t(r+i)*k+off+4*lane+j]&127;
-                for(int i=0;i<4;++i)for(int j=i+1;j<4;++j)if(score[idx[j]]>score[idx[i]]){int v=idx[i];idx[i]=idx[j];idx[j]=v;}
-                perm=uint32_t(idx[0]|(idx[1]<<2)|(idx[2]<<4)|(idx[3]<<6));
-            }
-        }
-        auto reorder=[&](uint32_t x,int quart){
-            if constexpr(MODE==3){uint32_t p=__shfl_sync(0xffffffffu,perm,quart),v=0;
-                for(int i=0;i<4;++i)v|=((x>>(8*((p>>(2*i))&3)))&255u)<<(8*i);return v;}
-            else return x;
-        };
-        uint32_t ar0=reorder(factor_load4(ar+8*t),2*t),ar1=reorder(factor_load4(ar+8*t+4),2*t+1);
-        uint32_t ar2=reorder(factor_load4(ar+8*k+8*t),2*t),ar3=reorder(factor_load4(ar+8*k+8*t+4),2*t+1);
-        uint32_t b0=reorder(bf.v[0],t),b1=reorder(bf.v[1],t+4);
-        uint32_t ma=1,mb=1;
-        if constexpr(MODE==4){
-            ma=__reduce_or_sync(0xffffffffu,mask53(ar0,2)|mask53(ar1,2)|mask53(ar2,2)|mask53(ar3,2));
-            mb=__reduce_or_sync(0xffffffffu,mask53(b0,2)|mask53(b1,2));
-        }
-        for(uint32_t aa=ma;aa;aa&=aa-1){int p=__ffs(aa)-1;
-            uint32_t x0=ar0,x1=ar1,x2=ar2,x3=ar3;
-            if constexpr(MODE==4){x0=band53(x0,p,2);x1=band53(x1,p,2);x2=band53(x2,p,2);x3=band53(x3,p,2);}
-            for(uint32_t bb=mb;bb;bb&=bb-1){int q=__ffs(bb)-1;uint32_t y0=b0,y1=b1;
-                if constexpr(MODE==4){y0=band53(y0,q,2);y1=band53(y1,q,2);}
-                for(int part=0;part<2;++part){float f[4]={};
-                    sparse53(compress53(x0,x1,part),compress53(x2,x3,part),y0,y1,part?0xeeeeeeeeu:0x44444444u,f);
-                    add53(sums,f);++count;
-                }
-            }
-        }
-    }else if constexpr(MODE==5){
-        for(int p=0;p<V53_LIMBS;++p){AFrag x;
-            for(int i=0;i<4;++i)x.v[i]=digits53(af.v[i],p);
-            for(int q=0;q<V53_LIMBS;++q){BFrag y;for(int i=0;i<2;++i)y.v[i]=digits53(bf.v[i],q);
-                float f[4]={};mma39(x,y,f);int64_t scale=int64_t(1)<<(v53_shifts[p]+v53_shifts[q]);
-#pragma unroll
-                for(int i=0;i<4;++i)sums[i]+=__float2ll_rn(f[i])*scale;
-                ++count;
-            }
-        }
-    }
-#pragma unroll
-    for(int q=0;q<4;++q)out[size_t(id)*128+4*lane+q]=sums[q];
-    if(!lane)calls[id]=count;
-}
 const void* scan_lookup_38(const char* name){
     if(!std::strcmp(name,"prepack41"))return reinterpret_cast<const void*>(prepack41);
     if(!std::strcmp(name,"ada_scan42_h<2,2>"))return reinterpret_cast<const void*>(ada_scan41_h<2,2>);
-    if(!std::strcmp(name,"lab53<0>"))return reinterpret_cast<const void*>(lab53<0>);
-    if(!std::strcmp(name,"lab53<1>"))return reinterpret_cast<const void*>(lab53<1>);
-    if(!std::strcmp(name,"lab53<2>"))return reinterpret_cast<const void*>(lab53<2>);
-    if(!std::strcmp(name,"lab53<3>"))return reinterpret_cast<const void*>(lab53<3>);
-    if(!std::strcmp(name,"lab53<4>"))return reinterpret_cast<const void*>(lab53<4>);
-    if(!std::strcmp(name,"lab53<5>"))return reinterpret_cast<const void*>(lab53<5>);
     return nullptr;
 }

@@ -1,0 +1,15 @@
+# V54 pre-build gate — SCAN32 MODE18 pipeline instrumentation
+
+Decision: APPROVE_FOR_MEASUREMENT only. This is not a new arithmetic algorithm and must never be promoted as a faster production kernel.
+
+- Target: RTX 4070 SUPER, Ada SM89. Preserve the V50 MODE18 4x2 CONFIG6 production kernel exactly; preserve MODE4 as the independent exact control, V42 2x2 as the best retained native-FP8 control, and F780 as the SM120 comparator.
+- Parent families: A07 (Toom-3 five INT8 MMA), A09 (exponent-plane exact replay46), E01 (Split32 accumulation), E02 (4x2 CTA, paired-column A-fragment reuse).
+- Duplicate classification: EXACT_DUPLICATE arithmetic/scheduling with instrumentation-only compile-time variant. The arithmetic, data layout, shared-memory layout, CTA geometry, five Toom points, Split32 weights, and replay46 implementation are unchanged. No new algorithm is claimed.
+- Closest source: `kernels/ada_v32_warp.cuh`, `ada_scan32<4,2,18,false,6>`, `replay46()`; production driver `kernels/ada_v38_release.cuh`.
+- Prior experiments explicitly not repeated: V44–V50 one-hit/MAD/residue/single-pair/resource/stream variants; V48/V49 metadata/raw/LUT ablations; V51/V52 CRT sweeps; V53 six EBP/sparse/encoding diagnostic paths (user-reported all below 1 TMAC/s, few above 0.5). V54 removes the V53 lab kernels from the payload rather than rerunning them.
+- Exact delta: add `PIPELINE_DIAG=true` instantiation of the existing MODE18 kernel. Sample one of every 16 K32 iterations with `clock64()`; collect eight per-thread stages: shared LUT initialization, global load/encoding/shared staging, Toom fragment+MMA, Split32 MAD and 64-bit reconstruction, replay46 correction, inter-K32 barrier, fold/shuffle, BLAKE3 jackpot. Store counters to a diagnostic buffer. Production MODE18 remains compiled with `PIPELINE_DIAG=false`.
+- Measurement caveat: the instrumented kernel can gain registers and change occupancy. Record both production and diagnostic register/shared-memory/active-CTA resources. If occupancy changes, stage shares are indicative only; the authoritative pipe/stall profile must come from Nsight Compute on the uninstrumented production MODE18 kernel.
+- Correctness: run the diagnostic kernel on the same production-shaped resident A/B operands; compare all 32,000 output-tile digests and complete hit set with the already validated same-run exact MODE4/MODE18 result. Any mismatch rejects the diagnostic run.
+- Build: DLL-only, ABI 1, algorithm version 54; reuse existing GitHub Actions object caches. No host executable or miner is rebuilt. Exclude the six V53 lab kernels and generated V53 encoding code from the payload.
+- Stop criteria: do not tune arithmetic in this version. If the diagnostic kernel fails digest/hit equality, reject the profile. If it changes active CTA count, do not treat its stage percentages as the production schedule; use NCU metrics on the baseline kernel.
+- After execution: record source commit, CI artifact, actual payload version, user GPU log, digest gate, production/diagnostic resource delta, and stage distributions. CI compilation is not GPU validation.
