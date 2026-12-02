@@ -1,0 +1,212 @@
+name: Pearl Ada SCAN32 Payload V50
+# V50 payload build: arithmetic candidates plus the production CUDA stream sweep.
+on:
+  push:
+    branches: [v50-scan32]
+    paths:
+      - 'kernels/**'
+      - 'experiments/fp8/gen_scan_common32.py'
+      - '.github/workflows/payload-only-v50.yml'
+      - 'experiments/v4bridge/dump-sass32.py'
+      - 'experiments/fp8/sass_report32.py'
+  pull_request:
+    branches: [v49-scan32]
+    paths:
+      - 'kernels/**'
+      - 'experiments/fp8/gen_scan_common32.py'
+      - '.github/workflows/payload-only-v50.yml'
+      - 'experiments/v4bridge/dump-sass32.py'
+      - 'experiments/fp8/sass_report32.py'
+  workflow_dispatch:
+concurrency:
+  group: pearl-ada-payload-v50-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  payload:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Disable Git line-ending conversion
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Runner toolchain fingerprint
+        id: image
+        shell: pwsh
+        run: |
+          "version=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      - name: Generate canonical device helpers
+        run: python experiments/fp8/gen_scan_common32.py
+
+      - name: Restore f780 object
+        id: f780
+        uses: actions/cache/restore@v4
+        with:
+          path: build/f780.obj
+          key: prl-f780-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('kernels/f780.cu') }}
+
+      - name: Restore driver38 object
+        id: driver38
+        uses: actions/cache/restore@v4
+        with:
+          path: build/driver38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-driver38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_driver38.cu','kernels/ada_v38_release.cuh','kernels/scan_runtime.cuh','kernels/scan_host_api.cuh') }}
+
+      - name: Restore fallback38 object
+        id: fallback38
+        uses: actions/cache/restore@v4
+        with:
+          path: build/fallback38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-fallback38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_fallback38.cu','kernels/ada_v32_warp.cuh','kernels/scan_abi.cuh') }}
+
+      - name: Restore native38 object
+        id: native38
+        uses: actions/cache/restore@v4
+        with:
+          path: build/native38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-native38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_native38.cu') }}
+
+      - name: Restore dispatch38 object
+        id: dispatch38
+        uses: actions/cache/restore@v4
+        with:
+          path: build/dispatch38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-dispatch38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_dispatch38.cu','kernels/ada_v38_release.cuh','kernels/scan_runtime.cuh','kernels/scan_host_api.cuh','kernels/scan_abi.cuh') }}
+
+      - uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build f780 if cache miss
+        if: steps.f780.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++20 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o build/f780.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save f780 object
+        if: steps.f780.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/f780.obj
+          key: ${{ steps.f780.outputs.cache-primary-key }}
+
+      - name: Build driver38 if cache miss
+        if: steps.driver38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -c kernels/scan_driver38.cu -o build/driver38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save driver38 object
+        if: steps.driver38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/driver38.obj
+          key: ${{ steps.driver38.outputs.cache-primary-key }}
+
+      - name: Build fallback38 if cache miss
+        if: steps.fallback38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_fallback38.cu -o build/fallback38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save fallback38 object
+        if: steps.fallback38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/fallback38.obj
+          key: ${{ steps.fallback38.outputs.cache-primary-key }}
+
+      - name: Build native38 if cache miss
+        if: steps.native38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_native38.cu -o build/native38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save native38 object
+        if: steps.native38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/native38.obj
+          key: ${{ steps.native38.outputs.cache-primary-key }}
+
+      - name: Build dispatch38 if cache miss
+        if: steps.dispatch38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -c kernels/scan_dispatch38.cu -o build/dispatch38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save dispatch38 object
+        if: steps.dispatch38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/dispatch38.obj
+          key: ${{ steps.dispatch38.outputs.cache-primary-key }}
+
+      - name: Link algorithm payload DLL only
+        shell: pwsh
+        run: |
+          nvcc -shared -cudart static build/driver38.obj build/dispatch38.obj build/fallback38.obj build/native38.obj build/f780.obj -o build/fp8-payload.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exports = dumpbin /nologo /exports build/fp8-payload.dll | Out-String
+          foreach ($symbol in @("pm_payload_abi_version","pm_payload_algorithm_version","pm_payload_run")) {
+            if ($exports -notmatch $symbol) { throw "Missing payload export: $symbol" }
+          }
+          Write-Host "[V50_DLL] export table PASS"
+
+      - name: Report compiled SCAN32 resources
+        shell: pwsh
+        run: |
+          cuobjdump --dump-resource-usage build/fp8-payload.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+
+      - name: Collect real SASS and resource inventory
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python experiments/v4bridge/dump-sass32.py build
+          if ($LASTEXITCODE -ne 0) { Write-Warning "SASS collection incomplete; payload build remains valid." }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Pearl-Ada-FP8-SASS-V050
+          path: build/diagnostics/*
+          if-no-files-found: warn
+
+      - name: Stage DLL-only payload
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/payload-dist | Out-Null
+          Copy-Item build/fp8-payload.dll build/payload-dist/fp8-payload.dll
+          $manifest = @{
+            algorithm_version = 50
+            payload_abi = 1
+            target = "NVIDIA Ada SM89"
+            arithmetic = "SCAN32 exact Toom64; paired MODE18 radix-4096 split32 and MODE19 dual MAD.WIDE replay46 candidates; production CUDA stream sweep 1/2/4/8"
+            baseline = "SCAN32_4x2_CHUNK2_ONEHIT_MAD (retained production control; AUTO may select any valid winner)"
+            candidates = @("SCAN32_4x2_CHUNK2_ONEHIT_MAD","SCAN32_4x2_CHUNK2_RESIDUE","SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR","SCAN32_4x2_V50_DUAL_MAD_RESIDUE_PAIR")
+            exactness_gate = "512-chain CPU replay gates, exhaustive split32 finite-pair bounds, all-output-tile digest/hit-set comparison, and production 1/2/4/8 stream measurements"
+            source_commit = $env:GITHUB_SHA
+            package_scope = "payload-only; no host executable or miner/test launcher rebuilt"
+          } | ConvertTo-Json -Depth 5
+          Set-Content -Path build/payload-dist/payload-manifest.json -Value $manifest -Encoding utf8
+          $hash = (Get-FileHash build/payload-dist/fp8-payload.dll -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path build/payload-dist/SHA256SUMS.txt -Value "$hash  fp8-payload.dll" -Encoding ascii
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-FP8-Payload-V050-Windows
+          path: build/payload-dist/*
+          if-no-files-found: error
