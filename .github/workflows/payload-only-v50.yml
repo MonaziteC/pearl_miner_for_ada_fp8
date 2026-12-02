@@ -10,7 +10,7 @@ on:
       - 'experiments/fp8/sass_report32.py'
   workflow_dispatch:
 concurrency:
-  group: pearl-ada-payload-v49-${{ github.ref }}
+  group: pearl-ada-payload-v50-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -186,8 +186,8 @@ jobs:
             payload_abi = 1
             target = "NVIDIA Ada SM89"
             arithmetic = "SCAN32 exact Toom64; paired MODE18 radix-4096 split32 and MODE19 dual MAD.WIDE replay46 candidates; production CUDA stream sweep 1/2/4/8"
-            baseline = "SCAN32_4x2_CHUNK2"
-            candidates = @("SCAN32_4x2_V48_SERIAL_FULL","SCAN32_4x2_V50_SERIAL_META_ONLY","SCAN32_4x2_V50_SERIAL_META_RAW_CACHED_LUT_GLOBAL","SCAN32_4x2_V50_SERIAL_META_RAW_BYPASS_SHARED_LUT","SCAN32_4x2_V50_SERIAL_META_RAW_BYPASS_GLOBAL_LUT")
+            baseline = "SCAN32_4x2_CHUNK2_ONEHIT_MAD (retained production control; AUTO may select any valid winner)"
+            candidates = @("SCAN32_4x2_CHUNK2_ONEHIT_MAD","SCAN32_4x2_CHUNK2_RESIDUE","SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR","SCAN32_4x2_V50_DUAL_MAD_RESIDUE_PAIR")
             exactness_gate = "512-chain CPU replay gates, exhaustive split32 finite-pair bounds, all-output-tile digest/hit-set comparison, and production 1/2/4/8 stream measurements"
             source_commit = $env:GITHUB_SHA
             package_scope = "payload-only; no host executable or miner/test launcher rebuilt"
