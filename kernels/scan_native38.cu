@@ -377,7 +377,149 @@ template<int R,int C,int MODE> __global__ void ada_scan39_grid(
      if(r0+wr*16<m)finish30(prev,r0/16+wr,c0/32+wc,n,m,key,bound,count,hits,digests);
  }
 
+
+
+// V43: one-modulus correction with an eight-bit wider alignment window.
+// The F13/K16 empirical bound is |delta| <= 111 after j=pe+8.
+// The runtime guard falls back to exact group() when the bound is exceeded;
+// AUTO additionally compares every output tile against SCAN32 before selection.
+__global__ void prepack43(const uint8_t* src,uint32_t* dst,int groups){
+    int tid=blockIdx.x*blockDim.x+threadIdx.x,part=tid&7,group_id=tid>>3;
+    if(group_id>=groups)return;
+    uint32_t x=factor_load4(src+size_t(group_id)*32+4*part);
+    uint32_t z=0;
+#pragma unroll
+    for(int i=0;i<4;++i)
+        z|=uint32_t(uint8_t(lut41[uint8_t(x>>(8*i))]))<<(8*i);
+    uint32_t* rec=dst+size_t(group_id)*13;
+    rec[part]=z;
+    uint32_t nz=(((x&0x7f7f7f7fu)+0x7f7f7f7fu)&0x80808080u)>>7;
+    uint32_t ex=(x>>3)&0x0f0f0f0fu,en=((ex+0x7f7f7f7fu)&0x80808080u)>>7;
+    ex|=(~en)&nz;
+#pragma unroll
+    for(int p=0;p<5;++p){
+        uint32_t v=p==4?nz:((ex>>p)&nz&0x01010101u);
+        v=((v*0x01020408u)>>24)<<(4*part);
+        v|=__shfl_xor_sync(0xffffffffu,v,4,8);
+        v|=__shfl_xor_sync(0xffffffffu,v,2,8);
+        v|=__shfl_xor_sync(0xffffffffu,v,1,8);
+        if(!part)rec[8+p]=v;
+    }
+}
+__device__ __forceinline__ uint32_t fallback_group43(
+    const uint8_t* a,const uint8_t* b,uint32_t prev,uint32_t* fallback){
+    if(fallback)atomicAdd(fallback,1u);
+    return group(a,b,prev);
+}
+__device__ __forceinline__ uint32_t correct43(
+    const uint8_t* a,const uint8_t* b,const ExpPlanes& ap,const ExpPlanes& bp,
+    uint32_t prev,float f,int d0,uint32_t* fallback){
+    uint32_t active=ap.nz&bp.nz;
+    if(!active)return prev;
+    uint32_t pp[5],c=0;
+#pragma unroll
+    for(int i=0;i<4;++i){
+        uint32_t x=ap.b[i],y=bp.b[i];
+        pp[i]=xor39(x,y,c);c=maj39(x,y,c);
+    }
+    pp[4]=c;
+    uint32_t top=active;int mx=0;
+#pragma unroll
+    for(int i=4;i>=0;--i){
+        uint32_t z=top&pp[i];bool take=z!=0;
+        top=take?z:top;mx|=int(take)<<i;
+    }
+    int pe=mx-14;
+    Term ct=carry(prev);
+    int anchor=ct.sig&&ct.exp>pe?ct.exp:pe;
+    int h=anchor-7,h0=h>0?h:0;
+    int j=pe+8;
+    if(j<h0)j=h0;
+    if(j>25||h< -19)return fallback_group43(a,b,prev,fallback);
+    int threshold=j+2;uint32_t mask=0;
+#pragma unroll
+    for(int i=0;i<5;++i)
+        mask=maj39(mask,~pp[i],0u-uint32_t((threshold>>i)&1));
+    mask=threshold>30?active:mask&active;
+    uint32_t low=(1u<<j)-1u;
+    int32_t res=0,lo=0;
+    while(mask){
+        int i=first32(mask);mask&=mask-1;
+        Term t=product(a[i],b[i]);
+        uint32_t z=((t.sig>>17)<<(t.exp+12))&low;
+        int32_t v=int32_t(z),w=int32_t(z>>h0);
+        res+=t.neg?-v:v;lo+=t.neg?-w:w;
+    }
+    float scaled=f*__uint_as_float(uint32_t(145-j)<<23);
+    if(!(scaled>-1073741824.0f&&scaled<1073741824.0f))
+        return fallback_group43(a,b,prev,fallback);
+    int q=__float2int_rz(scaled);
+    int d=norm255_39(rot255_39(mod255fast39(d0-res),j)-mod255fast39(q));
+    if(d>127)d-=255;
+    if(d< -111||d>111)return fallback_group43(a,b,prev,fallback);
+    int64_t u=int64_t(q+d)*(int64_t(1)<<(j-h0))+lo;
+    if(h<0)u*=int64_t(1)<<(-h);
+    return finish_normal(u+aligned(ct,anchor),anchor);
+}
+template<int R,int C> __global__ void ada_scan43_h(
+    const uint8_t* a,const uint8_t* b,const uint32_t* pa,const uint32_t* pb,
+    int m,int n,int k,const uint32_t* key,const uint32_t* bound,
+    uint32_t* count,uint32_t* hits,uint32_t* digests,uint32_t* fallback){
+    constexpr int W=R*C,AR=16*R,BR=32*C,ROWS=AR+BR;
+    __shared__ __align__(16) uint8_t src[ROWS][32],enc[ROWS][32];
+    __shared__ ExpPlanes ep[ROWS];
+    int lane=threadIdx.x&31,warp=threadIdx.x/32,g=lane>>2,t=lane&3;
+    int nr=(m+AR-1)/AR,rb=blockIdx.x%nr,cb=blockIdx.x/nr;
+    int r0=rb*AR,c0=cb*BR,wr=warp/C,wc=warp%C,ng=k/32;
+    if(cb>=n/BR)return;
+    uint32_t prev[4][4]={};
+    for(int s=0;s<ng;++s){
+        int part=lane&7,sub=lane>>3;
+        for(int row=warp*4+sub;row<ROWS;row+=W*4){
+            bool ar=row<AR;int idx=ar?r0+row:c0+row-AR;
+            bool valid=!ar||idx<m;
+            size_t off=size_t(idx)*k+s*32;
+            const uint32_t* rec=valid?(ar?pa:pb)+size_t(idx*ng+s)*13:nullptr;
+            *reinterpret_cast<uint32_t*>(&src[row][4*part])=
+                valid?factor_load4((ar?a:b)+off+4*part):0u;
+            *reinterpret_cast<uint32_t*>(&enc[row][4*part])=valid?rec[part]:0u;
+            if(!part){
+                ExpPlanes e{};
+                if(valid){
+#pragma unroll
+                    for(int p=0;p<4;++p)e.b[p]=rec[8+p];
+                    e.nz=rec[12];
+                }
+                ep[row]=e;
+            }
+        }
+        __syncthreads();
+        auto af=adj_a8(&src[wr*16+g][4*t],32);
+        auto a0=adj_a8(&enc[wr*16+g][4*t],32);
+#pragma unroll
+        for(int j=0;j<4;++j){
+            int bc=AR+wc*32+j*8;
+            float f[4]={};int d0[4]={};
+            mma39(af,adj_b8(&src[bc+g][4*t]),f);
+            adj_mma8(a0,adj_b8(&enc[bc+g][4*t]),d0);
+#pragma unroll
+            for(int q=0;q<4;++q){
+                int row=wr*16+g+(q>=2?8:0),col=bc+2*t+(q&1);
+                prev[j][q]=correct43(src[row],src[col],ep[row],ep[col],
+                    prev[j][q],f[q],d0[q],fallback);
+            }
+        }
+        __syncthreads();
+    }
+    if(r0+wr*16<m)finish30(prev,r0/16+wr,c0/32+wc,n,m,key,bound,count,hits,digests);
+}
+
 const void* scan_lookup_38(const char* name){
+    if(!std::strcmp(name,"prepack43"))return reinterpret_cast<const void*>(prepack43);
+    if(!std::strcmp(name,"ada_scan43_h<4,2>"))return reinterpret_cast<const void*>(ada_scan43_h<4,2>);
+    if(!std::strcmp(name,"ada_scan43_h<4,1>"))return reinterpret_cast<const void*>(ada_scan43_h<4,1>);
+    if(!std::strcmp(name,"ada_scan43_h<2,2>"))return reinterpret_cast<const void*>(ada_scan43_h<2,2>);
+    if(!std::strcmp(name,"ada_scan43_h<2,1>"))return reinterpret_cast<const void*>(ada_scan43_h<2,1>);
     if(!std::strcmp(name,"prepack41"))return reinterpret_cast<const void*>(prepack41);
     // V42: preserve V41 exact arithmetic and sweep smaller CTA layouts to reduce per-CTA resource pressure.
     if(!std::strcmp(name,"ada_scan42_h<4,1>"))return reinterpret_cast<const void*>(ada_scan41_h<4,1>);

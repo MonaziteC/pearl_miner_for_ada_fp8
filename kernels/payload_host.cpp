@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
     const auto dll_path = std::filesystem::path(module_path).parent_path() / L"fp8-payload.dll";
     HMODULE module = LoadLibraryExW(dll_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!module) {
-        std::fprintf(stderr, "[PAYLOAD] ERROR cannot load fp8-payload.dll (Win32 error %lu). Extract the separate V42 payload beside fp8-engine.exe.\n", GetLastError());
+        std::fprintf(stderr, "[PAYLOAD] ERROR cannot load fp8-payload.dll (Win32 error %lu). Extract the separate V43 payload beside fp8-engine.exe.\n", GetLastError());
         return 126;
     }
 

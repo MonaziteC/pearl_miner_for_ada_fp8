@@ -1,7 +1,7 @@
-name: Pearl V4 local miner V42
+name: Pearl V4 local miner V43
 on:
   push:
-    branches: [main]
+    branches: [main, v43-adaptive-crt1]
     paths:
       - 'experiments/v4bridge/**'
       - 'experiments/fp8/**'
@@ -82,7 +82,7 @@ jobs:
             build/fp8-engine.exe
             build/fp8-payload.dll
             build/diagnostics
-          key: prl-engine-v42-v2-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('experiments/fp8/**','experiments/v4bridge/*.cuh','experiments/v4bridge/dump-sass32.py','kernels/**') }}
+          key: prl-engine-v43-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('experiments/fp8/**','experiments/v4bridge/*.cuh','experiments/v4bridge/dump-sass32.py','kernels/**') }}
       - name: Restore exact original native object
         id: native
         if: steps.engine.outputs.cache-hit != 'true'
@@ -217,17 +217,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./build/fp8-engine.exe --payload-info
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Stage separate V42 algorithm payload
+      - name: Stage separate V43 algorithm payload
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force build/payload-dist | Out-Null
           Copy-Item build/fp8-payload.dll build/payload-dist/fp8-payload.dll
           $manifest = @{
-            algorithm_version = 42
+            algorithm_version = 43
             payload_abi = 1
             target = "NVIDIA Ada SM89"
-            arithmetic = "native Ada FP8 MMA + exact V41 CRT3 correction"
-            layout_candidates = @("4x1:128 threads:64x32","2x2:128 threads:32x64","2x1:64 threads:32x32")
+            arithmetic = "native Ada FP8 MMA + mod255 correction at j=pe+8; exact group fallback"
+            layout_candidates = @("4x2:256 threads:64x64","4x1:128 threads:64x32","2x2:128 threads:32x64","2x1:64 threads:32x32")
             exactness_gate = "all output tile digests against SCAN32 reference"
             source_commit = $env:GITHUB_SHA
           } | ConvertTo-Json -Depth 5
@@ -236,12 +236,12 @@ jobs:
           Set-Content -Path build/payload-dist/SHA256SUMS.txt -Value "$hash  fp8-payload.dll" -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-FP8-Payload-V042-Windows
+          name: Pearl-Ada-FP8-Payload-V043-Windows
           path: build/payload-dist/*
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: gpu-engine-host-v42
+          name: gpu-engine-host-v43
           path: build/fp8-engine.exe
           if-no-files-found: error
       - name: Generate actual SASS and resource inventory
@@ -257,7 +257,7 @@ jobs:
         run: Write-Host "::warning::SASS collection incomplete; see diagnostics status and command log. The independent engine build succeeded."
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V42-SASS-Resources
+          name: Pearl-V43-SASS-Resources
           path: build/diagnostics/
           if-no-files-found: warn
   gpu-windows:
@@ -276,11 +276,11 @@ jobs:
           path: dist
       - uses: actions/download-artifact@v4
         with:
-          name: gpu-engine-host-v42
+          name: gpu-engine-host-v43
           path: dist
       - uses: actions/download-artifact@v4
         with:
-          name: Pearl-Ada-FP8-Payload-V042-Windows
+          name: Pearl-Ada-FP8-Payload-V043-Windows
           path: dist
       - uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -289,7 +289,7 @@ jobs:
         shell: pwsh
         run: |
           $payloadInfo = ./dist/fp8-engine.exe --payload-info
-          if ($LASTEXITCODE -ne 0 -or ($payloadInfo -notmatch "algorithm=42")) { throw "V42 payload ABI/version check failed" }
+          if ($LASTEXITCODE -ne 0 -or ($payloadInfo -notmatch "algorithm=43")) { throw "V43 payload ABI/version check failed" }
           ./dist/fp8-engine.exe --scan-cpu dist/scan_job
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cl /nologo /O2 /MT /EHsc /std:c++17 /DUNICODE /D_UNICODE experiments/v4bridge/launcher.cpp /Fe:dist/Pearl-V4-Test.exe /link comdlg32.lib
@@ -311,7 +311,7 @@ jobs:
           Copy-Item experiments/v4bridge/LOCAL23.md dist/README.txt
           Copy-Item experiments/v4bridge/profile-v38.ps1 dist/profile-v38.ps1
           @"
-          V42 SPLIT PACKAGE
+          V43 SPLIT PACKAGE
           1. Extract the Software archive.
           2. Extract the separate Algorithm Payload archive into the same directory.
           3. Keep fp8-payload.dll beside fp8-engine.exe; do not rename it.
@@ -335,10 +335,10 @@ jobs:
           }
           if (Test-Path software-dist/fp8-payload.dll) { throw "Algorithm payload leaked into software archive" }
           if (!(Test-Path software-dist/fp8-engine.exe)) { throw "Stable host adapter missing from software archive" }
-          Get-ChildItem software-dist -Recurse -File | Sort-Object Length -Descending | ForEach-Object { Write-Host ('[SOFTWARE42] {0} {1}' -f $_.Length,$_.FullName) }
+          Get-ChildItem software-dist -Recurse -File | Sort-Object Length -Descending | ForEach-Object { Write-Host ('[SOFTWARE43] {0} {1}' -f $_.Length,$_.FullName) }
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-V4-Software-V042-Windows
+          name: Pearl-V4-Software-V043-Windows
           path: software-dist/
           if-no-files-found: error
   verifier-windows:
