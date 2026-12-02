@@ -153,7 +153,7 @@ jobs:
           foreach ($symbol in @("pm_payload_abi_version","pm_payload_algorithm_version","pm_payload_run")) {
             if ($exports -notmatch $symbol) { throw "Missing payload export: $symbol" }
           }
-          Write-Host "[V48_DLL] export table PASS"
+          Write-Host "[V49_DLL] export table PASS"
 
       - name: Report compiled SCAN32 resources
         shell: pwsh
