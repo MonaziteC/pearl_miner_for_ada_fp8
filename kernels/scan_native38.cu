@@ -34,7 +34,7 @@ __device__ __forceinline__ void mma52(const AFrag& a,const BFrag& b,float* d){
       : "+f"(d[0]),"+f"(d[1]),"+f"(d[2]),"+f"(d[3])
       : "r"(a.v[0]),"r"(a.v[1]),"r"(a.v[2]),"r"(a.v[3]),"r"(b.v[0]),"r"(b.v[1]));
 }
-// V52 lattice fast path. Three pairwise-coprime residues extend the
+// V52 CRT3 widened-residual fast path. Three pairwise-coprime residues extend the
 // correction interval to +/-8,096,632. Choose j=max(P-6,h,0): the
 // conditional F13/K16 error bound scales to <1,278,016, inside CRT3.
 // The exponent-plane gate still proves 2^j divides every raw product.
