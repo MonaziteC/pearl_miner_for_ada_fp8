@@ -65,8 +65,8 @@ static bool run_pipeline_diag(ScanBuffers25& z,int m,int n,int k,int dev,
     uint64_t med[stages]={},sum=0;
     auto q=[&](const std::vector<uint64_t>& v,unsigned p){return v[(v.size()-1)*p/100];};
     for(int s=0;s<stages;++s){med[s]=q(dist[s],50);sum+=med[s];}
-    std::printf("[PIPELINE_PROFILE] device=%d mode=MODE18 kernel_ms=%.6f ctas=%d threads=%d total_k32=%d sample_stride=16 sampled_k32=%d timing_scope=per_thread_max_per_cta estimated_loop_cycles_scaled=1\n",
-        dev,ms,blocks,threads,ng,sampled);
+    std::printf("[PIPELINE_PROFILE] device=%d mode=MODE18 kernel_ms=%.6f ctas=%d threads=%d total_k32=%d sample_stride=16 sampled_k32=%d sample_scale=%d timing_scope=per_thread_max_per_cta estimated_loop_cycles_scaled=1\n",
+        dev,ms,blocks,threads,ng,sampled,sampled?ng/sampled:0);
     for(int s=0;s<stages;++s){
         std::printf("[PIPELINE_STAGE] device=%d name=%s cta_p50_cycles=%llu cta_p90_cycles=%llu cta_p99_cycles=%llu cta_max_cycles=%llu share_of_median_sum_pct=%.2f\n",
             dev,names[s],(unsigned long long)med[s],(unsigned long long)q(dist[s],90),
@@ -107,7 +107,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     if(bad)return 4;
     if(cpu)return cpu_gate32(a,b,m,n,k)&&weight_gate28<64>(toom_table14<64>())?0:4;
     if(calibration){
-        std::printf("[V54_RELEASE] exact=MODE4;MODE18 native_control=V42_2x2 diagnostic=MODE18_PIPELINE_CLOCK64 all_tile_digest=1 v53_lab_payload=removed\\n");
+        std::printf("[V54_RELEASE] exact=MODE4;MODE18 native_control=V42_2x2 diagnostic=MODE18_PIPELINE_CLOCK64 all_tile_digest=1 v53_lab_payload=removed\n");
     }
     int dc=0,tested=0;ck(cudaGetDeviceCount(&dc));bool fail=false;bool single=selected>=0&&mode!="AUTO";
     std::vector<uint32_t> cross;
