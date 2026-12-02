@@ -196,7 +196,7 @@ static int gpu_loop26(int dev){
 }
 
 extern "C" __declspec(dllexport) unsigned int pm_payload_abi_version(void){return 1u;}
-extern "C" __declspec(dllexport) unsigned int pm_payload_algorithm_version(void){return 48u;}
+extern "C" __declspec(dllexport) unsigned int pm_payload_algorithm_version(void){return 49u;}
 extern "C" __declspec(dllexport) int pm_payload_run(int argc,char** argv){
  std::setvbuf(stdout,nullptr,_IONBF,0);std::setvbuf(stderr,nullptr,_IONBF,0);
  try{
