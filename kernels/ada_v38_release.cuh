@@ -35,7 +35,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     if(bad)return 4;
     if(cpu)return cpu_gate32(a,b,m,n,k)&&weight_gate28<64>(toom_table14<64>())?0:4;
     if(calibration){
-        std::printf("[V50_RELEASE] baseline=SCAN32_4x2_CHUNK2;ONEHIT_MAD candidate=NATIVE_FP8_LATTICE_CRT2 layouts=4x2;2x2 exact_group_fallback=1 all_tile_digest=1 conditional_model=F13_K16\n");
+        std::printf("[V51_RELEASE] baseline=SCAN32_4x2_CHUNK2_ONEHIT_MAD;candidate=NATIVE_FP8_LATTICE_CRT2 layouts=4x2;2x2 exact_group_fallback=1 all_tile_digest=1 conditional_model=F13_K16\n");
     }
     int dc=0,tested=0;ck(cudaGetDeviceCount(&dc));bool fail=false;bool single=selected>=0&&mode!="AUTO";
     std::vector<uint32_t> cross;
@@ -118,7 +118,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
             if(candidate_name.rfind("NATIVE_FP8_LATTICE_CRT2_",0)==0){
                 uint32_t fb=0;ck(cudaMemcpy(&fb,z.fallback41.p,4,cudaMemcpyDeviceToHost));
                 unsigned long long total=(unsigned long long)m*n*(k/32);
-                std::printf("[LATTICE50] backend=%s fallback=%u total_groups=%llu fast_pct=%.6f conditional_model=F13_K16\n",name,fb,total,100.0*(double(total)-fb)/double(total));
+                std::printf("[LATTICE51] backend=%s fallback=%u total_groups=%llu fast_pct=%.6f conditional_model=F13_K16\n",name,fb,total,100.0*(double(total)-fb)/double(total));
             }
             if(experimental&&!bestdig.empty()){
                 unsigned mismatch_tiles=0,mismatch_words=0;
