@@ -1,4 +1,4 @@
-// V53 exact controls only. Historical rejected kernels are not instantiated.
+// V54 exact production controls plus the MODE18-only pipeline timing instantiation.
 #include "scan_common.cuh"
 #include "scan_abi.cuh"
 #include "ada_v32_warp.cuh"
