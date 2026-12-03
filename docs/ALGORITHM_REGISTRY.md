@@ -81,3 +81,5 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 | V56 Replay46 low-register isolated-stage profile | CONTROL_ONLY / four isolated diagnostic kernels; no arithmetic change | A09, V55.1 | APPROVE_FOR_MEASUREMENT | [V56 low-register Replay46 profile](algorithm-proposals/V56-low-register-replay46.md) |
 
 | V57 One-hit Residue46 | VARIANT / controlled COMBINATION | A09, E01, V50 MODE18 | APPROVE_FOR_TEST | [V57 one-hit Residue46](algorithm-proposals/V57-onehit-residue46.md) |
+
+| V59 packed K8 upper-grid replay | VARIANT with upper-grid exactness proof and packed borrow guard | A09, V50 MODE18, bounded15/replay31 | APPROVE_FOR_TEST; synthetic only | [V59 proof and model](../experiments/fp8/V59.md) |
