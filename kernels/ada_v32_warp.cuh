@@ -187,6 +187,59 @@ template<bool DIAG,int DIAG_STAGE=-1,bool ONEHIT=false,bool PAIRMAX=false> HD in
     if constexpr(DIAG&&DIAG_STAGE==3)diag[1]+=replay46_clock()-stage_start;
     return result;
 }
+// V59: one 32-bit row word: four six-bit ctz lower bounds and max exponent.
+// ctz is clamped to 15; a zero partition also has a valid bound of 15.
+// Adding the row words cannot carry across fields (each sum <=30).
+HD inline uint32_t grid_meta59_cpu(const uint8_t* a){
+    uint32_t out=0,all=8;
+    for(int j=0;j<4;++j){
+        uint32_t z=0;
+        for(int k=0;k<8;++k){int x=fixed_fp8(a[j*8+k]);z|=uint32_t(x<0?-x:x);}
+        all|=z;
+        z|=0x8000u;
+        int t=first32(z);
+        out|=uint32_t(t)<<(6*j);
+    }
+    return out|(uint32_t(bits(all)-3)<<24);
+}
+// All four differences nonnegative iff no field's bit 5 becomes set.
+// The lowest failing field necessarily sets bit 5 even if a borrow propagates.
+// Finite E4M3 K<=4096 gives carry exponent <=29 and h<=22.
+HD inline uint32_t replay59(const uint8_t* a,const uint8_t* b,
+ const ExpPlanes& ap,const ExpPlanes& bp,uint32_t ga,uint32_t gb,uint32_t prev,int64_t raw){
+    const uint32_t z=ga+gb;
+    const Term ct=carry(prev);
+    int h=int(z>>24)-21;
+    const int ch=ct.exp-7;
+    h=h>ch?h:ch;h=h>0?h:0;
+    const int d=h-ch;
+    const uint32_t t=ct.sig<<2;
+    uint32_t ca,back;
+#ifdef __CUDA_ARCH__
+    // PTX shifts clamp counts >=32 to zero, unlike C++ undefined shifts.
+    asm("shr.u32 %0,%1,%2;":"=r"(ca):"r"(t),"r"(d));
+    asm("shl.b32 %0,%1,%2;":"=r"(back):"r"(ca),"r"(d));
+#else
+    ca=d>=32?0u:t>>d;
+    back=d>=32?0u:ca<<d;
+#endif
+    const bool ok=h<=30&&(((z-uint32_t(h)*0x41041u)&0x820820u)==0)&&back==t;
+#ifdef __CUDA_ARCH__
+    const bool fast=__all_sync(0xffffffffu,ok);
+#else
+    const bool fast=ok;
+#endif
+    if(fast){
+        const int64_t sum=(raw>>h)+(ct.neg?-int64_t(ca):int64_t(ca));
+#ifdef __CUDA_ARCH__
+        return finish_normal(sum,h+7);
+#else
+        return finish_window(sum,h+7);
+#endif
+    }
+    return replay46<false,-1>(a,b,ap,bp,prev,raw,nullptr);
+}
+
 template<int MODE,bool PROFILE,bool DIAG=false,int DIAG_STAGE=-1> HD inline uint32_t replay32(
  const uint8_t* a,const uint8_t* b,const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,WarpStats32& st,uint32_t* replay_diag){
     if constexpr((MODE==13||MODE==14||MODE==16||MODE==18||MODE==19||MODE==21)&&!PROFILE){if constexpr(DIAG)return replay46<true,DIAG_STAGE>(a,b,ap,bp,prev,raw,replay_diag);else if constexpr(MODE==21)return replay46<false,-1,false,true>(a,b,ap,bp,prev,raw,nullptr);else return replay46<false,-1>(a,b,ap,bp,prev,raw,nullptr);}
@@ -278,9 +331,9 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
     static_assert(REPLAY_DIAG_STAGE<0||(REPLAY_DIAG_STAGE<4&&R==4&&C==2&&MODE==18&&!PROFILE&&RESOURCE_CONFIG==6),
         "isolated Replay46 diagnostics are restricted to V56 MODE18 4x2 CONFIG6");
     constexpr bool FUSED=true,COMPACT_META=(RESOURCE_CONFIG&1)!=0,RAW=(RESOURCE_CONFIG&2)!=0,
-        SHARED_LUT=(RESOURCE_CONFIG&4)!=0,BOUNDS=false,
-        MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19||MODE==21),
-        HYBRID=false,SPLIT32=(MODE==11||MODE==12||MODE==18||MODE==21);
+        SHARED_LUT=(RESOURCE_CONFIG&4)!=0,BOUNDS=false,GRID59=(MODE==22),
+        MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19||MODE==21||MODE==22),
+        HYBRID=false,SPLIT32=(MODE==11||MODE==12||MODE==18||MODE==21||MODE==22);
     WarpStats32 local_stats{};
     uint32_t diag_cycles[13]={},diag_clock=0;
     uint32_t replay_diag_cycles[2]={};
@@ -352,6 +405,17 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                     }
                     if(!part){if(p==4)meta[row].p.nz=mask;else meta[row].p.b[p]=mask;}
                 }
+                if constexpr(GRID59){
+                    static_assert(!COMPACT_META,"V59 uses the existing lo metadata word");
+                    // The same 64-bit Toom LUT loads also carry |fixed_fp8| in bits 40..63.
+                    uint32_t z=uint32_t((v[0]|v[1]|v[2]|v[3])>>40);
+                    z|=__shfl_xor_sync(0xffffffffu,z,1,8);
+                    const unsigned mask8=0xffu<<(8*sub);
+                    const uint32_t all=__reduce_or_sync(mask8,z)|8u;
+                    uint32_t lo=uint32_t(__ffs(z|0x8000u)-1)<<(6*(part>>1));
+                    lo=__reduce_or_sync(mask8,lo);
+                    if(!part)meta[row].lo=int(lo|(uint32_t(29-__clz(all))<<24));
+                }
                 if constexpr(BOUNDS){
                     if(!part){
                         auto ep=meta[row].p;
@@ -391,8 +455,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
         }
         __syncthreads();
         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[1]+=uint32_t(clock64())-diag_clock;
-        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19||MODE==21){
-            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==18||MODE==19||MODE==21){
+        if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19||MODE==21||MODE==22){
+            if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==18||MODE==19||MODE==21||MODE==22){
 #pragma unroll
                 for(int j=0;j<4;j+=2){
                     int64_t raw[2][4]={},raw_odd[2][4]={};
@@ -479,8 +543,14 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                             br1=b+size_t(c0+col1-AR)*k+32*s;
                         }
                         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
+                        if constexpr(GRID59){
+                            const uint32_t ga=uint32_t(meta[row].lo);
+                            prev[j][q]=replay59(ar,br0,meta[row].p,meta[col0].p,ga,uint32_t(meta[col0].lo),prev[j][q],value0);
+                            prev[j+1][q]=replay59(ar,br1,meta[row].p,meta[col1].p,ga,uint32_t(meta[col1].lo),prev[j+1][q],value1);
+                        }else{
                         prev[j][q]=replay32_sampled<MODE,PROFILE,PIPELINE_DIAG,REPLAY_DIAG_STAGE>(ar,br0,meta[row].p,meta[col0].p,prev[j][q],value0,local_stats,diag_sample,(PIPELINE_DIAG?&diag_cycles[8]:replay_diag_cycles));
                         prev[j+1][q]=replay32_sampled<MODE,PROFILE,PIPELINE_DIAG,REPLAY_DIAG_STAGE>(ar,br1,meta[row].p,meta[col1].p,prev[j+1][q],value1,local_stats,diag_sample,(PIPELINE_DIAG?&diag_cycles[8]:replay_diag_cycles));
+                        }
                         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[4]+=uint32_t(clock64())-diag_clock;
                     }
                 }
@@ -602,13 +672,16 @@ template<int MODE> static bool gate_mode32(const std::vector<uint8_t>& a,const s
             }
             int64_t raw=0;for(int i=0;i<32;++i)raw+=int64_t(fixed_fp8(ar[i]))*fixed_fp8(br[i]);
             WarpStats32 unused{};auto ap=make_planes(ar),bp=make_planes(br);
-            uint32_t want=group(ar,br,prev),got=replay32<MODE,false>(ar,br,ap,bp,prev,raw,unused,nullptr);++groups;
+            uint32_t want=group(ar,br,prev),got;
+            if constexpr(MODE==22)got=replay59(ar,br,ap,bp,grid_meta59_cpu(ar),grid_meta59_cpu(br),prev,raw);
+            else got=replay32<MODE,false>(ar,br,ap,bp,prev,raw,unused,nullptr);
+            ++groups;
             if(got!=want){std::printf("[REPLAY32_CPU_GATE] mode=%d chain=%d group=%d got=%08x want=%08x FAIL\n",MODE,chain,s,got,want);return false;}
-            prev=want;
+            prev=got;
         }
     }
     std::printf("[REPLAY32_CPU_GATE] mode=%d groups=%llu PASS\n",MODE,groups);return true;
 }
 bool cpu_gate32(const std::vector<uint8_t>& a,const std::vector<uint8_t>& b,int m,int n,int k){
-    return gate_mode32<4>(a,b,m,n,k)&&gate_mode32<18>(a,b,m,n,k)&&gate_mode32<21>(a,b,m,n,k);
+    return gate_mode32<4>(a,b,m,n,k)&&gate_mode32<18>(a,b,m,n,k)&&gate_mode32<22>(a,b,m,n,k);
 }
