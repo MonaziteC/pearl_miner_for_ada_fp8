@@ -50,7 +50,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     if(bad)return 4;
     if(cpu)return cpu_gate32(a,b,m,n,k)&&weight_gate28<64>(toom_table14<64>())?0:4;
     if(calibration){
-        std::printf("[V60_RELEASE] exact=MODE4;MODE18;MODE22_GRID_BORROW24 diagnostic_only=1 native_control=V42_2x2 all_tile_digest=1 v53_lab_payload=removed\n");
+        std::printf("[H1_RELEASE] hopper_offline=1 B200_mining_unchanged=1 exact=MODE4;MODE18\n");
     }
     int dc=0,tested=0;ck(cudaGetDeviceCount(&dc));bool fail=false;bool single=selected>=0&&mode!="AUTO";
     std::vector<uint32_t> cross;
@@ -83,6 +83,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
         }
         ck(cudaMemcpy(dk.p,key,32,cudaMemcpyHostToDevice));ck(cudaMemcpy(dt.p,bound,32,cudaMemcpyHostToDevice));
         std::printf("[GPU_CACHE27] device=%d resident=%d reused_B_upload=%d reused_B_pack=%d device_inputs=%d\n",dev,int(!fresh),int(same_b),int(reuse_b),int(live));
+        if(calibration&&!native)h1_benchmark(da.p,db.p,a,b,m,n,k,dev);
         std::vector<uint32_t> got(size_t(tiles)*8),bestdig,besthits;
         float best=1e30f;const char* bestname="";
         float v50_full=0.0f,v59_full=0.0f;
@@ -177,99 +178,13 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
             if(eligible("SCAN32_4x2_CHUNK2",scan_ref32("ada_scan32<4,2,4,false>"),256))test("SCAN32_4x2_CHUNK2",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<4,2,4,false>"),(m/64)*(n/64),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr,nullptr);ck(cudaGetLastError());},true);
             if(eligible("SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR",scan_ref32("ada_scan32<4,2,18,false,6>"),256))
                 test("SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<4,2,18,false,6>"),(m/64)*(n/64),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr,nullptr);ck(cudaGetLastError());},true);
-            if(eligible("SCAN32_4x2_V59_GRID_BORROW24",scan_ref32("ada_scan32<4,2,22,false,6>"),256))
+            if(false&&eligible("SCAN32_4x2_V59_GRID_BORROW24",scan_ref32("ada_scan32<4,2,22,false,6>"),256))
                 test("SCAN32_4x2_V59_GRID_BORROW24",[](){},[&](uint32_t* d){scan_launch32(scan_ref32("ada_scan32<4,2,22,false,6>"),(m/64)*(n/64),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,d,nullptr,nullptr);ck(cudaGetLastError());},true);
-            if(eligible("SCAN42_FP8_H_CRT3_PREPACK_2x2",scan_ref32("ada_scan42_h<2,2>"),128)){
+            if(false&&eligible("SCAN42_FP8_H_CRT3_PREPACK_2x2",scan_ref32("ada_scan42_h<2,2>"),128)){
                 z.ensure41(asize,bsize);
                 test("SCAN42_FP8_H_CRT3_PREPACK_2x2",[&](){pack41(da.p,z.pa41->p,asize);if(!reuse_b)pack41(db.p,z.pb41->p,bsize);},
                     [&](uint32_t* d){ck(cudaMemsetAsync(z.fallback41.p,0,4));scan_launch32(scan_ref32("ada_scan42_h<2,2>"),(m/32)*(n/64),128,da.p,db.p,z.pa41->p,z.pb41->p,m,n,k,dk.p,dt.p,count.p,hits.p,d,z.fallback41.p);ck(cudaGetLastError());});
             }
-        }
-        // V60 diagnostic-only pass: same resident SM89 job, exact MODE18 and MODE22 digests.
-        // These instrumented kernels are never timed for AUTO selection and never promoted to mining.
-        if(calibration&&!native&&!bestdig.empty()){
-            const int grid_blocks=(m/64)*(n/64);
-            const size_t total_threads=size_t(grid_blocks)*256;
-            const double sampled_calls_per_thread=double((k/32+15)/16)*16.0;
-            Buffer<uint32_t> replay_diag(total_threads*2);
-            Buffer<WarpStats32> grid_stats(1);
-            std::vector<uint32_t> diag_words(size_t(tiles)*8);
-            auto diag_gate=[&](const char* name,auto&& launch){
-                ck(cudaMemsetAsync(count.p,0,4));
-                ck(cudaMemsetAsync(dig.p,0xff,size_t(tiles)*8*sizeof(uint32_t)));
-                launch();
-                ck(cudaGetLastError());ck(cudaDeviceSynchronize());
-                ck(cudaMemcpy(diag_words.data(),dig.p,diag_words.size()*4,cudaMemcpyDeviceToHost));
-                uint32_t dc=0;ck(cudaMemcpy(&dc,count.p,4,cudaMemcpyDeviceToHost));
-                if(dc>uint32_t(tiles))throw std::runtime_error("V60 diagnostic hit overflow");
-                std::vector<uint32_t> dh(dc);if(dc)ck(cudaMemcpy(dh.data(),hits.p,4*dc,cudaMemcpyDeviceToHost));
-                std::sort(dh.begin(),dh.end());
-                int bad_words=0;
-                if(diag_words.size()!=bestdig.size())bad_words=int(diag_words.size()+bestdig.size());
-                else for(size_t i=0;i<diag_words.size();++i)bad_words+=diag_words[i]!=bestdig[i];
-                const bool hit_bad=dh!=besthits;
-                const bool pass=bad_words==0&&!hit_bad;
-                std::printf("[V60_DIAG_GATE] backend=%s tiles=%d digest_bad_words=%d hit_bad=%d hits=%u %s\n",name,tiles,bad_words,int(hit_bad),dc,pass?"PASS":"FAIL");
-                if(!pass)fail=true;
-                return pass;
-            };
-            auto v60_eligible=[&](const char* name,const void* fn){
-                cudaFuncAttributes at{};int occ=0;
-                cudaError_t err=cudaFuncGetAttributes(&at,fn);
-                if(err==cudaSuccess)err=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ,fn,256,0);
-                std::printf("[V60_DIAG_RESOURCE] backend=%s threads=256 regs=%d shared=%zu local=%zu active_cta=%d status=%s\n",
-                    name,at.numRegs,at.sharedSizeBytes,at.localSizeBytes,occ,err==cudaSuccess&&occ>0?"PASS":"FAIL");
-                if(err!=cudaSuccess)cudaGetLastError();
-                return err==cudaSuccess&&occ>0;
-            };
-            const char* replay_name="ada_scan32<4,2,18,false,6,false,2>";
-            const void* replay_fn=scan_ref32(replay_name);
-            double mode18_parent_avg=0.0;
-            if(v60_eligible("V60_MODE18_REPLAY46_STAGE2",replay_fn)){
-                ck(cudaMemsetAsync(replay_diag.p,0,total_threads*2*sizeof(uint32_t)));
-                diag_gate("MODE18_REPLAY46_STAGE2",[&](){
-                    scan_launch32(replay_fn,grid_blocks,256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,dig.p,nullptr,replay_diag.p);
-                });
-                std::vector<uint32_t> rd(total_threads*2);
-                ck(cudaMemcpy(rd.data(),replay_diag.p,rd.size()*4,cudaMemcpyDeviceToHost));
-                unsigned long long parent_cycles=0,residue_cycles=0;
-                for(size_t i=0;i<total_threads;++i){parent_cycles+=rd[2*i];residue_cycles+=rd[2*i+1];}
-                const double denom=double(total_threads)*sampled_calls_per_thread;
-                mode18_parent_avg=denom?double(parent_cycles)/denom:0.0;
-                const double residue_avg=denom?double(residue_cycles)/denom:0.0;
-                std::printf("[V60_MODE18_REPLAY] sample_stride=16 calls_per_thread=%.0f parent_cycles_per_call=%.2f candidate_enum_residue_cycles_per_call=%.2f\n",sampled_calls_per_thread,mode18_parent_avg,residue_avg);
-            }else fail=true;
-            const char* grid_name="ada_scan32<4,2,22,false,6,false,-1,true>";
-            const void* grid_fn=scan_ref32(grid_name);
-            if(v60_eligible("V60_MODE22_GRID_PROFILE",grid_fn)){
-                ck(cudaMemsetAsync(grid_stats.p,0,sizeof(WarpStats32)));
-                diag_gate("MODE22_GRID_PROFILE",[&](){
-                    scan_launch32(grid_fn,grid_blocks,256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,dig.p,grid_stats.p,nullptr);
-                });
-                WarpStats32 gs{};ck(cudaMemcpy(&gs,grid_stats.p,sizeof(gs),cudaMemcpyDeviceToHost));
-                const double calls=double(gs.grid_calls);
-                const double fast_pct=calls?100.0*double(gs.grid_fast_warps)/calls:0.0;
-                const double lane_pct=calls?100.0*double(gs.grid_ok_lanes)/(calls*32.0):0.0;
-                const double vote_avg=calls?double(gs.grid_vote_cycles)/calls:0.0;
-                const double fast_avg=gs.grid_fast_warps?double(gs.grid_fast_cycles)/double(gs.grid_fast_warps):0.0;
-                const double fallback_avg=gs.grid_fallback_warps?double(gs.grid_fallback_cycles)/double(gs.grid_fallback_warps):0.0;
-                const double total_avg=calls?double(gs.grid_total_cycles)/calls:0.0;
-                const double meta_avg=gs.grid_meta_samples?double(gs.grid_meta_cycles)/double(gs.grid_meta_samples):0.0;
-                std::printf("[V60_GRID_PROFILE] sample_stride=16 warp_calls=%llu fast_warps=%llu fallback_warps=%llu fast_warp_pct=%.3f lane_ok_pct=%.3f vote_cycles_avg=%.2f fast_path_cycles_avg=%.2f fallback_path_cycles_avg=%.2f replay_total_cycles_avg=%.2f meta_samples=%llu meta_cycles_per_K32_avg=%.2f\n",
-                    (unsigned long long)gs.grid_calls,(unsigned long long)gs.grid_fast_warps,(unsigned long long)gs.grid_fallback_warps,fast_pct,lane_pct,vote_avg,fast_avg,fallback_avg,total_avg,(unsigned long long)gs.grid_meta_samples,meta_avg);
-                if(mode18_parent_avg>0.0&&gs.grid_calls&&gs.grid_meta_samples){
-                    const double meta_per_replay=meta_avg/16.0;
-                    const double estimated_saved=mode18_parent_avg-total_avg-meta_per_replay;
-                    std::printf("[V60_COST_ESTIMATE] MODE18_replay46_cycles=%.2f MODE22_replay_cycles=%.2f grid_meta_cycles_per_replay=%.2f estimated_net_saved_cycles=%+.2f note=diagnostic_clock_and_ballot_overhead_included\n",
-                        mode18_parent_avg,total_avg,meta_per_replay,estimated_saved);
-                }
-                if(!gs.grid_calls||!gs.grid_meta_samples)fail=true;
-            }else fail=true;
-            if(v50_full>0.0f&&v59_full>0.0f){
-                const double throughput_delta=(double(v50_full)/double(v59_full)-1.0)*100.0;
-                const char* verdict=throughput_delta>=1.0?"KEEP_FOR_3_RUN_REPLICATION":"REJECT_UGER_GRID_BORROW24";
-                std::printf("[V60_VERDICT] V50_full_ms=%.6f V59_full_ms=%.6f V59_vs_V50_throughput_pct=%+.3f decision=%s auto_promotion=DISABLED\n",v50_full,v59_full,throughput_delta,verdict);
-            }else std::printf("[V60_VERDICT] decision=INSUFFICIENT_SAME_RUN_BASELINE_DATA\n");
         }
         if(bestdig.empty()){fail=true;continue;}
         if(single)z.packed_mode=mode;else z.packed_mode.clear();

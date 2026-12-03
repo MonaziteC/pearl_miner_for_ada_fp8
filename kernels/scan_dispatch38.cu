@@ -29,4 +29,5 @@ template<int B> static bool weight_gate28(const std::vector<uint8_t>& lut){
     std::printf("[WEIGHT28_GATE] radix=%d maxabs=%d lo_bound=%lld hi_bound=%lld finite_pairs=64516 PASS\n",B,maxabs,(long long)lo,(long long)hi);
     return true;
 }
+#include "hopper_h1.cuh"
 #include "ada_v38_release.cuh"
