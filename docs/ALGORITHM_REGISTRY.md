@@ -82,4 +82,6 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 
 | V57 One-hit Residue46 | VARIANT / controlled COMBINATION | A09, E01, V50 MODE18 | APPROVE_FOR_TEST | [V57 one-hit Residue46](algorithm-proposals/V57-onehit-residue46.md) |
 
-| V59 packed K8 upper-grid replay | VARIANT with upper-grid exactness proof and packed borrow guard | A09, V50 MODE18, bounded15/replay31 | APPROVE_FOR_TEST; synthetic only | [V59 proof and model](../experiments/fp8/V59.md) |
+| V59 packed K8 upper-grid replay | VARIANT with upper-grid exactness proof and packed borrow guard | A09, V50 MODE18, bounded15/replay31 | APPROVE_FOR_TEST; synthetic only; real same-run regression recorded | [V59 proof and model](../experiments/fp8/V59.md) |
+
+| V60 UGER real-device cost audit | CONTROL_ONLY / instrumentation, no arithmetic change | A09, V50 MODE18, V56, V59 MODE22 | APPROVE_FOR_MEASUREMENT; V59 excluded from AUTO promotion | [V60 cost audit](algorithm-proposals/V60-uger-cost-audit.md) |

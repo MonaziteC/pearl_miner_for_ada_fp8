@@ -205,8 +205,14 @@ HD inline uint32_t grid_meta59_cpu(const uint8_t* a){
 // All four differences nonnegative iff no field's bit 5 becomes set.
 // The lowest failing field necessarily sets bit 5 even if a borrow propagates.
 // Finite E4M3 K<=4096 gives carry exponent <=29 and h<=22.
+template<bool DIAG=false>
 HD inline uint32_t replay59(const uint8_t* a,const uint8_t* b,
- const ExpPlanes& ap,const ExpPlanes& bp,uint32_t ga,uint32_t gb,uint32_t prev,int64_t raw){
+ const ExpPlanes& ap,const ExpPlanes& bp,uint32_t ga,uint32_t gb,uint32_t prev,int64_t raw,
+ WarpStats32* stats=nullptr,bool sample=false){
+#ifdef __CUDA_ARCH__
+    uint32_t replay_start=0,vote_start=0,path_start=0;
+    if constexpr(DIAG)if(sample)replay_start=uint32_t(clock64());
+#endif
     const uint32_t z=ga+gb;
     const Term ct=carry(prev);
     int h=int(z>>24)-21;
@@ -216,7 +222,6 @@ HD inline uint32_t replay59(const uint8_t* a,const uint8_t* b,
     const uint32_t t=ct.sig<<2;
     uint32_t ca,back;
 #ifdef __CUDA_ARCH__
-    // PTX shifts clamp counts >=32 to zero, unlike C++ undefined shifts.
     asm("shr.u32 %0,%1,%2;":"=r"(ca):"r"(t),"r"(d));
     asm("shl.b32 %0,%1,%2;":"=r"(back):"r"(ca),"r"(d));
 #else
@@ -225,19 +230,45 @@ HD inline uint32_t replay59(const uint8_t* a,const uint8_t* b,
 #endif
     const bool ok=h<=30&&(((z-uint32_t(h)*0x41041u)&0x820820u)==0)&&back==t;
 #ifdef __CUDA_ARCH__
+    if constexpr(DIAG)if(sample)vote_start=uint32_t(clock64());
     const bool fast=__all_sync(0xffffffffu,ok);
+    if constexpr(DIAG)if(sample){
+        const uint32_t vote_cycles=uint32_t(clock64())-vote_start;
+        const uint32_t ok_mask=__ballot_sync(0xffffffffu,ok);
+        path_start=uint32_t(clock64());
+        if((threadIdx.x&31)==0&&stats){
+            ++stats->grid_calls;
+            stats->grid_ok_lanes+=__popc(ok_mask);
+            stats->grid_vote_cycles+=vote_cycles;
+            if(fast)++stats->grid_fast_warps;else ++stats->grid_fallback_warps;
+        }
+    }
 #else
     const bool fast=ok;
 #endif
     if(fast){
         const int64_t sum=(raw>>h)+(ct.neg?-int64_t(ca):int64_t(ca));
 #ifdef __CUDA_ARCH__
-        return finish_normal(sum,h+7);
+        const uint32_t result=finish_normal(sum,h+7);
+        if constexpr(DIAG)if(sample&&(threadIdx.x&31)==0&&stats){
+            stats->grid_fast_cycles+=uint32_t(clock64())-path_start;
+            stats->grid_total_cycles+=uint32_t(clock64())-replay_start;
+        }
+        return result;
 #else
         return finish_window(sum,h+7);
 #endif
     }
+#ifdef __CUDA_ARCH__
+    const uint32_t result=replay46<false,-1>(a,b,ap,bp,prev,raw,nullptr);
+    if constexpr(DIAG)if(sample&&(threadIdx.x&31)==0&&stats){
+        stats->grid_fallback_cycles+=uint32_t(clock64())-path_start;
+        stats->grid_total_cycles+=uint32_t(clock64())-replay_start;
+    }
+    return result;
+#else
     return replay46<false,-1>(a,b,ap,bp,prev,raw,nullptr);
+#endif
 }
 
 template<int MODE,bool PROFILE,bool DIAG=false,int DIAG_STAGE=-1> HD inline uint32_t replay32(
@@ -319,7 +350,7 @@ template<> struct SharedMeta32<true>{ExpPlanes p;};
 // CONFIG bits isolate V47 resource changes without changing the arithmetic mode:
 // bit 0 = compact shared metadata; bit 1 = retain raw bytes in shared memory;
 // bit 2 = stage the LUT in shared memory instead of using __ldg().
-template<int R,int C,int MODE,bool PROFILE=false,int CONFIG=-1,bool PIPELINE_DIAG=false,int REPLAY_DIAG_STAGE=-1>
+template<int R,int C,int MODE,bool PROFILE=false,int CONFIG=-1,bool PIPELINE_DIAG=false,int REPLAY_DIAG_STAGE=-1,bool GRID_DIAG=false>
 __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
  const Meta15* am,const Meta15* bm,const uint64_t* lut,int m,int n,int k,
  const uint32_t* key,const uint32_t* bound,uint32_t* count,uint32_t* hits,uint32_t* digests,WarpStats32* stats,uint32_t* pipeline_diag){
@@ -330,6 +361,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
         "pipeline diagnostics are restricted to V55 MODE18 4x2 CONFIG6");
     static_assert(REPLAY_DIAG_STAGE<0||(REPLAY_DIAG_STAGE<4&&R==4&&C==2&&MODE==18&&!PROFILE&&RESOURCE_CONFIG==6),
         "isolated Replay46 diagnostics are restricted to V56 MODE18 4x2 CONFIG6");
+    static_assert(!GRID_DIAG||(R==4&&C==2&&MODE==22&&!PROFILE&&RESOURCE_CONFIG==6),
+        "V60 grid diagnostics are restricted to MODE22 4x2 CONFIG6");
     constexpr bool FUSED=true,COMPACT_META=(RESOURCE_CONFIG&1)!=0,RAW=(RESOURCE_CONFIG&2)!=0,
         SHARED_LUT=(RESOURCE_CONFIG&4)!=0,BOUNDS=false,GRID59=(MODE==22),
         MAD=(MODE==9||MODE==10||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19||MODE==21||MODE==22),
@@ -359,6 +392,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
     uint32_t prev[4][4]={};
     for(int s=0;s<ng;++s){
         bool diag_sample=(s&15)==0;
+        uint32_t grid_meta_cycles_local=0;
         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
         if (FUSED){
             // Vector loads + packed exponent bitplanes (V20 proven operation).
@@ -407,6 +441,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                 }
                 if constexpr(GRID59){
                     static_assert(!COMPACT_META,"V59 uses the existing lo metadata word");
+                    uint32_t grid_meta_start=0;
+                    if constexpr(GRID_DIAG)if(diag_sample)grid_meta_start=uint32_t(clock64());
                     // The same 64-bit Toom LUT loads also carry |fixed_fp8| in bits 40..63.
                     uint32_t z=uint32_t((v[0]|v[1]|v[2]|v[3])>>40);
                     z|=__shfl_xor_sync(0xffffffffu,z,1,8);
@@ -415,6 +451,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                     uint32_t lo=uint32_t(__ffs(z|0x8000u)-1)<<(6*(part>>1));
                     lo=__reduce_or_sync(mask8,lo);
                     if(!part)meta[row].lo=int(lo|(uint32_t(29-__clz(all))<<24));
+                    if constexpr(GRID_DIAG)if(diag_sample)grid_meta_cycles_local+=uint32_t(clock64())-grid_meta_start;
                 }
                 if constexpr(BOUNDS){
                     if(!part){
@@ -454,6 +491,10 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             }}
         }
         __syncthreads();
+        if constexpr(GRID_DIAG)if(diag_sample){
+            const uint32_t meta_max=__reduce_max_sync(0xffffffffu,grid_meta_cycles_local);
+            if(lane==0){++local_stats.grid_meta_samples;local_stats.grid_meta_cycles+=meta_max;}
+        }
         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[1]+=uint32_t(clock64())-diag_clock;
         if constexpr(MODE==2||MODE==3||MODE==4||MODE==5||MODE==6||MODE==7||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==16||MODE==17||MODE==18||MODE==19||MODE==21||MODE==22){
             if constexpr(MODE==4||MODE==5||MODE==6||MODE==8||MODE==9||MODE==10||MODE==11||MODE==12||MODE==13||MODE==14||MODE==15||MODE==18||MODE==19||MODE==21||MODE==22){
@@ -545,8 +586,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
                         if constexpr(GRID59){
                             const uint32_t ga=uint32_t(meta[row].lo);
-                            prev[j][q]=replay59(ar,br0,meta[row].p,meta[col0].p,ga,uint32_t(meta[col0].lo),prev[j][q],value0);
-                            prev[j+1][q]=replay59(ar,br1,meta[row].p,meta[col1].p,ga,uint32_t(meta[col1].lo),prev[j+1][q],value1);
+                            prev[j][q]=replay59<GRID_DIAG>(ar,br0,meta[row].p,meta[col0].p,ga,uint32_t(meta[col0].lo),prev[j][q],value0,&local_stats,diag_sample);
+                            prev[j+1][q]=replay59<GRID_DIAG>(ar,br1,meta[row].p,meta[col1].p,ga,uint32_t(meta[col1].lo),prev[j+1][q],value1,&local_stats,diag_sample);
                         }else{
                         prev[j][q]=replay32_sampled<MODE,PROFILE,PIPELINE_DIAG,REPLAY_DIAG_STAGE>(ar,br0,meta[row].p,meta[col0].p,prev[j][q],value0,local_stats,diag_sample,(PIPELINE_DIAG?&diag_cycles[8]:replay_diag_cycles));
                         prev[j+1][q]=replay32_sampled<MODE,PROFILE,PIPELINE_DIAG,REPLAY_DIAG_STAGE>(ar,br1,meta[row].p,meta[col1].p,prev[j+1][q],value1,local_stats,diag_sample,(PIPELINE_DIAG?&diag_cycles[8]:replay_diag_cycles));
@@ -620,6 +661,18 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             atomicAdd(&stats->mixed,local_stats.mixed);atomicAdd(&stats->all_residue,local_stats.all_residue);
             atomicAdd(&stats->lanes_residue,local_stats.lanes_residue);atomicAdd(&stats->loop_max_sum,local_stats.loop_max_sum);
             atomicAdd(&stats->carry_all,local_stats.carry_all);atomicAdd(&stats->carry_lanes,local_stats.carry_lanes);
+        }
+        if constexpr(GRID_DIAG)if(lane==0&&stats){
+            atomicAdd(&stats->grid_calls,local_stats.grid_calls);
+            atomicAdd(&stats->grid_fast_warps,local_stats.grid_fast_warps);
+            atomicAdd(&stats->grid_fallback_warps,local_stats.grid_fallback_warps);
+            atomicAdd(&stats->grid_ok_lanes,local_stats.grid_ok_lanes);
+            atomicAdd(&stats->grid_vote_cycles,local_stats.grid_vote_cycles);
+            atomicAdd(&stats->grid_fast_cycles,local_stats.grid_fast_cycles);
+            atomicAdd(&stats->grid_fallback_cycles,local_stats.grid_fallback_cycles);
+            atomicAdd(&stats->grid_total_cycles,local_stats.grid_total_cycles);
+            atomicAdd(&stats->grid_meta_samples,local_stats.grid_meta_samples);
+            atomicAdd(&stats->grid_meta_cycles,local_stats.grid_meta_cycles);
         }
         // Row fold across four lanes in precisely the official column order.
         if constexpr(PIPELINE_DIAG)diag_clock=uint32_t(clock64());
