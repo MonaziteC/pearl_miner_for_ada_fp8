@@ -87,3 +87,5 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 | V60 UGER real-device cost audit | CONTROL_ONLY / instrumentation, no arithmetic change | A09, V50 MODE18, V56, V59 MODE22 | APPROVE_FOR_MEASUREMENT; V59 excluded from AUTO promotion | [V60 cost audit](algorithm-proposals/V60-uger-cost-audit.md) |
 
 | H3 Hopper V50 Toom5/Split32 + dense replay and compact LUT controls | COMBINATION/VARIANT | A07,A09,E01,E02,A01,E03 | APPROVE_FOR_TEST; offline only; H2 serial INT8 and approximate native rejected | [H3 evidence and gate](../experiments/fp8/H3.md) |
+
+- H3 real device: Toom LUT 4x2 0.789831 TMAC/s full, all cells exact; other H3 candidates parked. H4 VARIANT (A09/E01/E02/E03), narrow bound + output lifetime + encode placement; [H4 proposal](algorithm-proposals/H4-narrow-residue.md). APPROVE_FOR_TEST, offline only.

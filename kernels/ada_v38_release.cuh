@@ -50,7 +50,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     if(bad)return 4;
     if(cpu)return cpu_gate32(a,b,m,n,k)&&weight_gate28<64>(toom_table14<64>())?0:4;
     if(calibration){
-        std::printf("[H3_RELEASE] hopper_offline=1 B200_mining_unchanged=1 exact=MODE4;MODE18\n");
+        std::printf("[H4_RELEASE] hopper_offline=1 B200_mining_unchanged=1 exact=MODE4;MODE18\n");
     }
     int dc=0,tested=0;ck(cudaGetDeviceCount(&dc));bool fail=false;bool single=selected>=0&&mode!="AUTO";
     std::vector<uint32_t> cross;
@@ -83,7 +83,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
         }
         ck(cudaMemcpy(dk.p,key,32,cudaMemcpyHostToDevice));ck(cudaMemcpy(dt.p,bound,32,cudaMemcpyHostToDevice));
         std::printf("[GPU_CACHE27] device=%d resident=%d reused_B_upload=%d reused_B_pack=%d device_inputs=%d\n",dev,int(!fresh),int(same_b),int(reuse_b),int(live));
-        if(calibration&&!native)h3_benchmark(da.p,db.p,a,b,m,n,k,dev);
+        if(calibration&&!native)h4_benchmark(da.p,db.p,a,b,m,n,k,dev);
         std::vector<uint32_t> got(size_t(tiles)*8),bestdig,besthits;
         float best=1e30f;const char* bestname="";
         float v50_full=0.0f,v59_full=0.0f;

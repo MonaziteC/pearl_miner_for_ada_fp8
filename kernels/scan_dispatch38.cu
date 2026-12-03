@@ -32,4 +32,5 @@ template<int B> static bool weight_gate28(const std::vector<uint8_t>& lut){
 #include "hopper_h1.cuh"
 #include "hopper_h2.cuh"
 #include "hopper_h3.cuh"
+#include "hopper_h4.cuh"
 #include "ada_v38_release.cuh"
