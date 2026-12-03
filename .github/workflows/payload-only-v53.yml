@@ -1,7 +1,7 @@
-name: Pearl Ada Hopper H1 Offline Payload
+name: Pearl Ada Hopper H2 Multi Algorithm Offline Payload
 on:
   push:
-    branches: [h1-hopper-replay]
+    branches: [h2-hopper-multi]
     paths:
       - 'kernels/**'
       - 'experiments/fp8/gen_scan_common32.py'
@@ -10,6 +10,7 @@ on:
       - 'experiments/fp8/V56.md'
       - 'experiments/fp8/V59.md'
       - 'experiments/fp8/H1.md'
+      - 'experiments/fp8/H2.md'
       - 'docs/algorithm-proposals/V60-uger-cost-audit.md'
       - 'docs/algorithm-proposals/V56-low-register-replay46.md'
       - 'docs/algorithm-proposals/V55-replay46-internal-profile.md'
@@ -21,7 +22,7 @@ on:
       - 'experiments/fp8/sass_report32.py'
   workflow_dispatch:
 concurrency:
-  group: pearl-ada-payload-h1-${{ github.ref }}
+  group: pearl-ada-payload-h2-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -73,7 +74,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/dispatch38.obj
-          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-dispatch38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_dispatch38.cu','kernels/hopper_h1.cuh','kernels/ada_v38_release.cuh','kernels/scan_runtime.cuh','kernels/scan_host_api.cuh','kernels/scan_abi.cuh') }}
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-dispatch38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_dispatch38.cu','kernels/hopper_h1.cuh','kernels/hopper_h2.cuh','kernels/ada_v38_release.cuh','kernels/scan_runtime.cuh','kernels/scan_host_api.cuh','kernels/scan_abi.cuh') }}
 
       - uses: Jimver/cuda-toolkit@v0.2.36
         with:
@@ -163,8 +164,8 @@ jobs:
           foreach ($symbol in @("pm_payload_abi_version","pm_payload_algorithm_version","pm_payload_run")) {
             if ($exports -notmatch $symbol) { throw "Missing payload export: $symbol" }
           }
-          Write-Host "[H1_DLL] export table PASS"
-          python -c 'import ctypes; d=ctypes.CDLL("build/fp8-payload.dll"); assert d.pm_payload_abi_version()==1 and d.pm_payload_algorithm_version()==101; print("[H1_DLL] algorithm=101 hopper_h1 PASS")'
+          Write-Host "[H2_DLL] export table PASS"
+          python -c 'import ctypes; d=ctypes.CDLL("build/fp8-payload.dll"); assert d.pm_payload_abi_version()==1 and d.pm_payload_algorithm_version()==102; print("[H2_DLL] algorithm=102 hopper_h2 PASS")'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Report compiled SCAN32 resources
@@ -184,7 +185,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Pearl-Ada-FP8-SASS-H001
+          name: Pearl-Ada-FP8-SASS-H002
           path: build/diagnostics/*
           if-no-files-found: warn
 
@@ -195,18 +196,19 @@ jobs:
           Copy-Item build/fp8-payload.dll build/payload-dist/fp8-payload.dll
           Copy-Item experiments/fp8/V59.md build/payload-dist/V59.md
           Copy-Item experiments/fp8/H1.md build/payload-dist/H1.md
-          Copy-Item experiments/fp8/ncu-scan32-v54.ps1 build/payload-dist/ncu-scan32-h1.ps1
+          Copy-Item experiments/fp8/H2.md build/payload-dist/H2.md
+          Copy-Item experiments/fp8/ncu-scan32-v54.ps1 build/payload-dist/ncu-scan32-h2.ps1
           $manifest = @{
-            algorithm_version = 101
-            payload_revision = "H1.0"
+            algorithm_version = 102
+            payload_revision = "H2.0"
             payload_abi = 1
             target = "NVIDIA Ada SM89"
-            arithmetic = "H1 offline H100 14-bit K32 and K128 reset reference vs Ada native; B200 mining unchanged"
+            arithmetic = "H2 subgroup exact and single INT8 high-limb exact residual candidates; native FP8 approximation controls; offline only"
             baseline = "SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR"
-            candidates = @("H1_EXACT_REFERENCE","H1_NATIVE_APPROXIMATE","SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR","F780_NATIVE")
-            native_control = "H1 native approximate; offline only"
-            diagnostics = @("H1 CPU reference 256 cells","H1 GPU exact vs native 65536 cells","H1 native full shape timing")
-            exactness_gate = "H1 independent CPU cell checks; native approximation never mining eligible; preserve B200 gates"
+            candidates = @("H1_EXACT","H2_SUB4","H2_SUB8","H2_SUB16","H2_INT8_1x1","H2_INT8_2x2","H2_NATIVE_TRUNC14","H2_NATIVE_SPLIT16","H1_NATIVE")
+            native_control = "H1/H2 native approximate; offline only"
+            diagnostics = @("256 H1 CPU checks","65536 cell exact comparisons for each backend","sampled INT8 correction statistics","winning exact full-shape test and CPU samples")
+            exactness_gate = "Exact candidates require zero mismatches on all 65536 cells; full winner overlap and 256 CPU checks; offline only"
             source_commit = $env:GITHUB_SHA
             package_scope = "payload-only; no host executable or miner/test launcher rebuilt"
           } | ConvertTo-Json -Depth 5
@@ -216,7 +218,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-FP8-Payload-H001-Windows
+          name: Pearl-Ada-FP8-Payload-H002-Windows
           path: build/payload-dist/*
           if-no-files-found: error
 
