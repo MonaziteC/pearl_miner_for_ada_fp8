@@ -85,3 +85,7 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 | V59 packed K8 upper-grid replay | VARIANT with upper-grid exactness proof and packed borrow guard | A09, V50 MODE18, bounded15/replay31 | APPROVE_FOR_TEST; synthetic only; real same-run regression recorded | [V59 proof and model](../experiments/fp8/V59.md) |
 
 | V60 UGER real-device cost audit | CONTROL_ONLY / instrumentation, no arithmetic change | A09, V50 MODE18, V56, V59 MODE22 | APPROVE_FOR_MEASUREMENT; V59 excluded from AUTO promotion | [V60 cost audit](algorithm-proposals/V60-uger-cost-audit.md) |
+
+| A11 | Pearl-policy 0.5 operand lattice + strict per-K32 B200 2^22 representability guard; direct exact-dot path | V61 | APPROVED_FOR_IMPLEMENTATION; no measured Ada result yet |
+
+| V61 Grid-exact | NEW_MECHANISM (A11) + variants A02/A10/A08/A01 | A11; A02; A10; A08; A01 | APPROVED_FOR_IMPLEMENTATION; not built or measured | [V61 Grid-exact proposal](algorithm-proposals/V61-grid-exact.md) |
