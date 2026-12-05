@@ -1,17 +1,21 @@
 # V61 Grid-exact Ada FP8: protocol-constrained exact-dot architecture
 
-Status: APPROVED FOR IMPLEMENTATION / NOT YET BUILT  
+Status: BLOCKED at protocol-legality gate / no implementation or build authorized until a policy-passing grid family is demonstrated  
 Base: `v60-uger-cost-audit` @ `aca60cbd2c5d76dba81b96b0f27677fcda50fe33`  
 Branch: `v61-grid-exact`  
 Target: RTX 4070 SUPER, SM89. Keep V60/MODE18 and V41/42 as immutable controls.
 
-## 1. Upstream legality and pinned semantics
+## 1. Upstream legality: the original Apple grid family is no longer admissible on B200
 
-The Apple v4 B9 source-delta audit compares Pearl `25695462416f0eb069abe7a515d188882078bf70` with `f696760b259500ecb608469ea3953aeabbe78948`. It reports the arithmetic, quantization, noise, prequantization and JackpotPolicy files byte-identical; rank remains 32, B200 noise ratio 0.5, and JackpotPolicy adds no restriction against constant-magnitude operands. The v4 emulation report's family builder actually uses the miner path (int8 + BF16 scales -> exact_norms/open_prequant -> rank-32 noise -> `noisy_quantize`), with constant family values +/-64 and unit BF16 scales. This is evidence of a policy-passing construction, not a blanket guarantee that every allowed input is on-grid.
+The Apple B9 audit is historically correct for its October 2 pin `f696760b259500ecb608469ea3953aeabbe78948`, but it is not the current policy. Pearl PR #488 (`c7375fa92581c8b172befceb1eaffabb92672a16`, merged 2026-11-13) revised quantization and JackpotPolicy and added B200 downscaling noise-coverage check 4. PR #514 (`b7661d7412f3bbca51cef4d137a755882b45d12d`, merged 2026-11-17) extended downscaling/check 4 to H100. Current `master` `zk-pow/src/v4/api/jackpot_policy.rs` contains checks 1–4 and requires every row's computed mean Gaussian noise coverage to be at least 1/25.
 
-The implementation must pin and compile the exact FP8-scheme source used by the independent oracle. The repository's existing `third_party/pearl` submodule is the v3 Pearl tree; do not silently treat it as the v4 arithmetic oracle. Add a separately pinned FP8-scheme source snapshot/submodule or reproduce the Apple harness's verbatim source inclusion and record its commit. The proof verifier, certificate and ancestry path remain upstream-owned and unchanged.
+This is decisive: Augustas11 reran the Apple constant-magnitude input (int8 +/-64 with random signs) against #488's policy harness. B200 rejected it at check 4 for both K=1024 and K=4096. The same report states H100 passes checks 1–3 for that input, but a subsequent test at `c7375fa` found H100 replay discards low bits in >99.99% of rank-32 groups at K=1024/4096. Therefore the original Apple constant-magnitude 0.5-grid fast path is NOT currently policy-legal for B200, and choosing H100 semantics does not restore a useful direct-grid path.
 
-## 2. Conditional identity proof
+Do not implement the four fast paths against the obsolete f696 policy or count a synthetic +/-64 family as a valid workload. The only remaining hypothesis is a different, non-flat, policy-passing clean-row distribution whose *actual* post-`noisy_quantize` E4M3 outputs still all satisfy the 0.5-grid predicate. This is UNKNOWN, not established. It must first be generated through the current upstream miner path and accepted by current `JackpotPolicy::evaluate` on B200, across actual production K values and both operand sides. Then measure grid fraction, per-group bound fallback and jackpot acceptance. If no such family exists at useful coverage, terminate A11 and do not build a Grid-exact DLL.
+
+The implementation must pin the current upstream source commit including #488 and #514 for the independent oracle. The repository's existing `third_party/pearl` submodule is the v3 Pearl tree; do not silently treat it as the v4 arithmetic oracle. The proof verifier, certificate and ancestry path remain upstream-owned and unchanged.
+
+## 2. Conditional identity proof (valid arithmetic, but currently lacks a policy-legal input family)
 
 For finite E4M3 values produced by the verified constant-magnitude family, establish per operand that its exact real value is in 0.5 Z. Write a= x/2 and b=y/2 with integers x,y. Then every product ab=xy/4 is in 0.25 Z, and every exact partial sum remains on the 0.25 lattice.
 
@@ -75,4 +79,4 @@ No absolute TH/s forecast is justified before a device run. The 40/80/128 TH/s t
 - D: variant A01 + A11.
 - V50 MODE18 remains the best measured mining baseline (1.869899 full TMAC/s); V41/42 remain native FP8 controls. V51 CRT2 (0.214822 full TMAC/s, 45.15% fallback) and V53 candidates (user-reported below 1 TMAC/s) are not reused as production candidates.
 
-Decision: APPROVE_FOR_IMPLEMENTATION of a single comparative test DLL, conditional on source pinning and independent oracle integration. No candidate is production-approved until all correctness gates pass.
+Decision: BLOCK implementation/build at the first gate. The arithmetic identity is valid conditionally, but the original constant-magnitude family fails current B200 JackpotPolicy check 4. First deliver a current-upstream policy harness experiment for candidate non-flat 0.5-grid clean rows. Only if both sides pass the full current policy and post-quantization grid coverage is near-total should the four-route comparative DLL be authorized. No candidate is production-approved.
