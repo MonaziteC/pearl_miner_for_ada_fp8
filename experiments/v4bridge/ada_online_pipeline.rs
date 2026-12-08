@@ -1,0 +1,222 @@
+// Only this controller can create, dispatch, or retire leases. Each sender
+// has one logical worker; no worker reads the pool or commits credit.
+use super::*;
+use super::pipeline_state::{Book,Key,Stage,MAX_LEASES};
+use std::sync::atomic::{AtomicBool,AtomicU64,Ordering};
+use std::sync::mpsc::{Receiver,SyncSender,TryRecvError};
+
+const POLL:Duration=Duration::from_millis(1);
+
+#[derive(Default,Clone,Copy)] struct Span{a:u128,b:u128}
+impl Span{
+    fn begin(a:u128)->Self{Self{a,b:a}}
+    fn end(&mut self,origin:Instant){self.b=origin.elapsed().as_micros();}
+    fn us(self)->u128{self.b.saturating_sub(self.a)}
+    fn intersection(self,other:Self)->u128{self.b.min(other.b).saturating_sub(self.a.max(other.a))}
+}
+#[derive(Default,Clone,Copy)] struct Timings{cpu:Span,quant:Span,scan:Span,verify:Span,sample:[u128;2]}
+struct Lease{key:Key,job:Job,tmp:Scratch,times:Timings}
+struct Prepared{lease:Lease,plan:work::PipelinePlan}
+struct Scanned{lease:Lease,committed:work::Work}
+struct Checked{lease:Lease,committed:work::Work,hits:Vec<u8>}
+enum Event{Prepared(Prepared),Scanned(Scanned),Checked(Checked),Stale(Key,Stage),Fault(anyhow::Error)}
+#[derive(Default)] struct Live{epoch:Arc<AtomicU64>,quit:AtomicBool}
+impl Live{
+    fn current(&self,k:Key)->bool{!self.quit.load(Ordering::Acquire)&&self.epoch.load(Ordering::Acquire)==k.epoch}
+    fn stop(&self){self.quit.store(true,Ordering::Release);self.epoch.store(0,Ordering::Release);}
+}
+fn prepare_worker(mut cache:work::Resident,rx:Receiver<Lease>,tx:SyncSender<Event>,live:&Live,origin:Instant){
+    while let Ok(mut lease)=rx.recv(){
+        if live.quit.load(Ordering::Acquire){break;}
+        let k=lease.key;
+        let event=if !live.current(k){Event::Stale(k,Stage::Prepare)} else {
+            lease.times.cpu=Span::begin(origin.elapsed().as_micros());
+            let q=work::pipeline_prepare(lease.job.header,lease.job.parent,lease.job.bits,&lease.tmp.0,&mut cache);
+            lease.times.cpu.end(origin);
+            match q{
+                Ok(plan) if live.current(k)=>Event::Prepared(Prepared{lease,plan}),
+                Ok(_)=>Event::Stale(k,Stage::Prepare),
+                Err(e)=>Event::Fault(e.context("pipeline CPU prepare")),
+            }
+        };
+        let failed=matches!(&event,Event::Fault(_));
+        if tx.send(event).is_err()||failed{break;}
+    }
+}
+fn gpu_one(gpu:&mut Gpu,mut item:Prepared,b_seed:&mut Option<work::DeviceBIdentity>,live:&Live,origin:Instant)->Result<Event>{
+    let k=item.lease.key;
+    if !live.current(k){return Ok(Event::Stale(k,Stage::Gpu));}
+    item.lease.times.quant=Span::begin(origin.elapsed().as_micros());
+    // Finish Q and F before declaring B reusable; if we must cancel after F,
+    // D releases exactly the A/lease. The separately resident B stays valid.
+    let (committed,seed)=item.plan.quantize(b_seed.as_ref(),|m,raw,no,meta|gpu.quant(k.seq,m,raw,no,meta,false),|msg|trace!("{msg}"))?;
+    gpu.stage('F',k.seq)?;
+    *b_seed=Some(seed);
+    item.lease.times.quant.end(origin);
+    if !live.current(k){gpu.stage('D',k.seq)?;return Ok(Event::Stale(k,Stage::Gpu));}
+    item.lease.times.scan=Span::begin(origin.elapsed().as_micros());
+    gpu.scan(k.seq,&item.lease.tmp.0,false)?;
+    item.lease.times.scan.end(origin);
+    // The producer owns the files until the B receipt. Once B succeeds it
+    // already retired the resident GPU sequence; never send D after B.
+    Ok(Event::Scanned(Scanned{lease:item.lease,committed}))
+}
+fn gpu_worker(mut gpu:Gpu,mut b_seed:Option<work::DeviceBIdentity>,rx:Receiver<Prepared>,tx:SyncSender<Event>,live:&Live,origin:Instant){
+    while let Ok(item)=rx.recv(){
+        if live.quit.load(Ordering::Acquire){break;}
+        let e=gpu_one(&mut gpu,item,&mut b_seed,live,origin).unwrap_or_else(|e|Event::Fault(e.context("pipeline GPU owner")));
+        let failed=matches!(&e,Event::Fault(_));
+        if tx.send(e).is_err()||failed{break;}
+    }
+}
+fn verify_worker(idx:u32,rx:Receiver<Scanned>,tx:SyncSender<Event>,live:&Live,origin:Instant){
+    while let Ok(Scanned{mut lease,committed})=rx.recv(){
+        if live.quit.load(Ordering::Acquire){break;}
+        if !live.current(lease.key){
+            if tx.send(Event::Stale(lease.key,Stage::Verify)).is_err(){break;}
+            continue;
+        }
+        lease.times.verify=Span::begin(origin.elapsed().as_micros());
+        let r=(||->Result<Checked>{
+            lease.times.sample=committed.check_pipeline_pair(&lease.tmp.0)?;
+            let hits=hit_file(&lease.tmp.0,idx)?;
+            lease.times.verify.end(origin);
+            Ok(Checked{lease,committed,hits})
+        })();
+        // A verification that *ran* and disagreed is fatal even if a newer
+        // job has arrived. Never turn a bad sample into a stale success.
+        let e=r.map(Event::Checked).unwrap_or_else(|e|Event::Fault(e.context("pipeline official verification")));
+        let failed=matches!(&e,Event::Fault(_));
+        if tx.send(e).is_err()||failed{break;}
+    }
+}
+fn current(wire:&Wire,lease:&Lease,ready:bool)->bool{
+    wire.current.as_ref().is_some_and(|job|lease.key.current(wire.epoch,job.bits,ready)&&job.same(&lease.job))
+}
+fn on_event(e:Event,book:&mut Book<Checked>,gpu:&SyncSender<Prepared>,verify:&SyncSender<Scanned>,wire:&Wire,ready:bool,stats:&mut Stats)->Result<()>{
+    match e{
+        Event::Prepared(p)=>{
+            let k=p.lease.key;
+            if current(wire,&p.lease,ready){
+                ensure!(book.transition(k,Stage::Prepare,Stage::Gpu),"invalid prepared lease state");
+                gpu.try_send(p).map_err(|_|anyhow::anyhow!("GPU lease mailbox unexpectedly full or closed"))?;
+            }else{stale(k,Stage::Prepare,book,stats)?;}
+        }
+        Event::Scanned(p)=>{
+            let k=p.lease.key;
+            if current(wire,&p.lease,ready){
+                ensure!(book.transition(k,Stage::Gpu,Stage::Verify),"invalid scanned lease state");
+                verify.try_send(p).map_err(|_|anyhow::anyhow!("verifier lease mailbox unexpectedly full or closed"))?;
+            }else{stale(k,Stage::Gpu,book,stats)?;}
+        }
+        Event::Checked(p)=>{
+            let k=p.lease.key;
+            ensure!(book.complete(k,Stage::Verify,Some(p)),"invalid verified lease state");
+        }
+        Event::Stale(k,stage)=>stale(k,stage,book,stats)?,
+        Event::Fault(e)=>return Err(e),
+    }
+    Ok(())
+}
+fn stale(k:Key,stage:Stage,book:&mut Book<Checked>,stats:&mut Stats)->Result<()>{
+    ensure!(book.complete(k,stage,None),"invalid discarded lease state");
+    stats.stale_jobs+=1;
+    trace!("[ADA_STALE] epoch={} seq={} stage={stage:?} credited=0",k.epoch,k.seq);
+    Ok(())
+}
+fn has_time(s:&Settings,start:Instant)->bool{
+    !ui::stopping()&&(s.seconds==0||start.elapsed()<Duration::from_secs(s.seconds))
+}
+pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:Gpu,mut cache:work::Resident,
+    mut seq:u32,mut next_send:Option<Instant>)->Result<()>{
+    let (revision,backend)=gpu.active()?;
+    let backend=backend.to_owned();
+    let mut book=Book::new(seq);
+    let b_seed=cache.take_pipeline_b();
+    let live=Live::default();
+    let child=gpu.child.clone();
+    wire.pipeline_epoch=Some(live.epoch.clone());
+    let result=thread::scope(|scope|->Result<()>{
+        let (pt,pr)=mpsc::sync_channel(MAX_LEASES);
+        let (gt,gr)=mpsc::sync_channel(MAX_LEASES);
+        let (vt,vr)=mpsc::sync_channel(MAX_LEASES);
+        let (et,er)=mpsc::sync_channel(MAX_LEASES*3);
+        let gate=&live;
+        let tx=et.clone();
+        scope.spawn(move||prepare_worker(cache,pr,tx,gate,start));
+        let tx=et.clone();
+        scope.spawn(move||gpu_worker(gpu,b_seed,gr,tx,gate,start));
+        let idx=s.gpu;
+        scope.spawn(move||verify_worker(idx,vr,et,gate,start));
+        trace!("[ADA_PIPELINE] enabled=1 max_leases={MAX_LEASES} gpu_owners=1 net_owners=1 official_samples=2 algorithm={revision} backend={backend}");
+        let work=(||->Result<()>{
+            let mut last_job=Instant::now();
+            let mut last_log=Instant::now();
+            let mut previous:Option<Timings>=None;
+            let mut pending=None;
+            while has_time(s,start){
+                let ready=wire.ready()?;
+                if wire.current.is_some(){last_job=Instant::now();}
+                else{ensure!(last_job.elapsed()<Duration::from_secs(90),"no valid V4 work available");}
+                ui::phase(if ready&&wire.current.is_some(){ui::Phase::Mining}else{ui::Phase::Waiting});
+                if let Some(e)=pending.take(){on_event(e,&mut book,&gt,&vt,wire,ready,stats)?;}
+                for _ in 0..MAX_LEASES*3{
+                    match er.try_recv(){
+                        Ok(e)=>on_event(e,&mut book,&gt,&vt,wire,ready,stats)?,
+                        Err(TryRecvError::Empty)=>break,
+                        Err(TryRecvError::Disconnected)=>bail!("pipeline workers disconnected"),
+                    }
+                }
+                while let Some(k)=book.ready(){
+                    if !has_time(s,start){break;}
+                    // A partial/flooded frame is not evidence that a verified
+                    // current job is stale; hold it until a fresh drain.
+                    let ready=wire.ready()?;
+                    if !ready&&k.epoch==wire.epoch{break;}
+                    let (_,data)=book.retire().context("missing ordered retirement")?;
+                    if let Some(data)=data{
+                        let t=data.lease.times;
+                        let (prep_overlap,verify_overlap)=previous.map_or((0,0),|p|(
+                            t.scan.intersection(p.cpu).max(p.scan.intersection(t.cpu)),
+                            t.scan.intersection(p.verify).max(p.scan.intersection(t.verify))));
+                        previous=Some(t);
+                        trace!("[ADA_PIPELINE_GROUP] epoch={} seq={} scan_cpu_prep_overlap_us={prep_overlap} scan_cpu_verify_overlap_us={verify_overlap} quant_owner_us={} verify0_us={} verify1_us={} timebase=host",
+                            k.epoch,k.seq,t.quant.us(),t.sample[0],t.sample[1]);
+                        // Only the network owner sees this, after ordered
+                        // ledger retirement and both original official checks.
+                        settle(s,wire,stats,start,k.epoch,k.seq,&data.lease.job,&data.committed,data.hits,
+                            GroupWall{prepare_us:t.cpu.us()+t.quant.us(),gpu_batch_us:t.scan.us(),verify_samples_us:t.verify.us()},&mut next_send)?;
+                    }
+                }
+                if !has_time(s,start){break;}
+                if book.len()<MAX_LEASES&&wire.ready()?{
+                    if let Some(job)=wire.current.clone(){
+                        seq=seq.checked_add(1).context("worker sequence overflow")?;
+                        let key=Key{seq,epoch:wire.epoch,bits:job.bits};
+                        let tmp=Scratch::create()?;
+                        ensure!(book.reserve(key),"lease cap or monotonicity violated");
+                        pt.try_send(Lease{key,job,tmp,times:Timings::default()})
+                            .map_err(|_|anyhow::anyhow!("CPU lease mailbox unexpectedly full or closed"))?;
+                    }
+                }
+                if last_log.elapsed()>=Duration::from_secs(5){stats.log(start.elapsed().as_secs_f64(),wire.last_valid_epoch);last_log=Instant::now();}
+                match er.recv_timeout(POLL){
+                    Ok(e)=>pending=Some(e),
+                    Err(mpsc::RecvTimeoutError::Timeout)=>{},
+                    Err(mpsc::RecvTimeoutError::Disconnected)=>bail!("pipeline workers disconnected"),
+                }
+            }
+            stats.log(start.elapsed().as_secs_f64(),wire.last_valid_epoch);
+            Ok(())
+        })();
+        // Stop sending before joining. The original GPU 30s watchdog still
+        // covers every blocking operation; a session stop also kills only
+        // this child to release an in-flight pipe, never the user's processes.
+        live.stop();
+        drop(pt);drop(gt);drop(vt);
+        if let Ok(mut c)=child.lock(){let _=c.kill();}
+        work
+    });
+    wire.pipeline_epoch=None;
+    result
+}

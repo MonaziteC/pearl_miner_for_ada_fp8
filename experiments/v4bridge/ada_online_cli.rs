@@ -1,4 +1,4 @@
-//! Windows Ada V4 pool miner. Only CUDA SM89 MODE18 supplies production work.
+//! Windows Ada cert-v4 miner with a version-neutral CUDA SM89 pipe-v1 contract.
 use anyhow::{Context,Result,ensure,bail};
 use base64::{Engine as _,engine::general_purpose::STANDARD};
 use serde_json::{Value,json};
@@ -11,7 +11,7 @@ use std::{
     net::{TcpStream,ToSocketAddrs},
     path::{Path,PathBuf},
     process::{Child,ChildStdin,ChildStdout,Command,Stdio},
-    sync::{Arc,Mutex,mpsc},
+    sync::{Arc,Mutex,mpsc,atomic::{AtomicU64,Ordering}},
     thread,
     time::{Duration,Instant},
 };
@@ -27,6 +27,11 @@ mod ui;
 macro_rules! trace {
     ($($arg:tt)*)=>{ui::detail(format_args!($($arg)*))}
 }
+
+#[path="ada_online_pipeline/state.rs"]
+mod pipeline_state;
+#[path="ada_online_pipeline/run.rs"]
+mod pipeline;
 
 const POOL:&str="prl-test.suprnova.cc:3390";
 const MAX_READ:usize=256*1024;
@@ -145,7 +150,7 @@ fn explicit_difficulty(v:&Value)->Option<u32>{
     // Never guess a float/human difficulty or interpret a generic integer field.
     v.as_array().filter(|a|a.len()==1).and_then(|a|compact(&a[0]))
 }
-struct Wire{ socket:TcpStream, rx:Vec<u8>, next_id:u64, epoch:u64, last_valid_epoch:Option<u64>, current:Option<Job> }
+struct Wire{ socket:TcpStream, rx:Vec<u8>, next_id:u64, epoch:u64, last_valid_epoch:Option<u64>, current:Option<Job>, pipeline_epoch:Option<Arc<AtomicU64>> }
 impl Wire{
     fn open(pool:&str)->Result<Self>{
         ui::phase(ui::Phase::Connecting);
@@ -190,7 +195,7 @@ impl Wire{
             trace!("[ADA_NET] status=error {fault}");
             bail!("{fault}");
         }
-        Ok(Self{socket,rx:Vec::new(),next_id:0,epoch:0,last_valid_epoch:None,current:None})
+        Ok(Self{socket,rx:Vec::new(),next_id:0,epoch:0,last_valid_epoch:None,current:None,pipeline_epoch:None})
     }
     fn send(&mut self,method:&str,params:Value)->Result<u64>{
         self.next_id=self.next_id.checked_add(1).context("request id overflow")?;
@@ -226,6 +231,7 @@ impl Wire{
         }
     }
     fn advance(&mut self,reason:&str)->Result<()>{
+        if let Some(gate)=&self.pipeline_epoch{gate.store(0,Ordering::Release);}
         self.epoch=self.epoch.checked_add(1).context("epoch overflow")?;
         if let Some(j)=&self.current{
             self.last_valid_epoch=Some(self.epoch);
@@ -294,19 +300,32 @@ impl Wire{
             Ok(false)
         })();
         self.socket.set_nonblocking(false)?;
+        if let Some(gate)=&self.pipeline_epoch{
+            gate.store(if matches!(&r,Ok(true))&&self.current.is_some(){self.epoch}else{0},Ordering::Release);
+        }
         r
     }
 }
 #[derive(Clone)]
-struct Settings{pool:String,wallet:String,worker:String,password:String,gpu:u32,seconds:u64}
-const HELP:&str="Pearl-Ada.exe --wallet ADDRESS [--worker NAME] [--pool HOST:PORT] [--gpu ORDINAL] [--seconds N]\nDefault: prl-test.suprnova.cc:3390; SM89 only. PEARL_WALLET and PEARL_POOL_PASS can be set instead of putting secrets on the command line. Use Ctrl+C to stop.";
+struct Settings{pool:String,wallet:String,worker:String,password:String,gpu:u32,seconds:u64,serial:bool}
+const HELP:&str="Pearl-Ada.exe --wallet ADDRESS [--worker NAME] [--pool HOST:PORT] [--gpu ORDINAL] [--seconds N] [--serial]\nDefault: prl-test.suprnova.cc:3390; SM89 only. --serial keeps the original synchronous control. PEARL_WALLET and PEARL_POOL_PASS can be set instead of putting secrets on the command line. Use Ctrl+C to stop.";
 fn settings()->Result<Option<Settings>>{
     let mut args=std::env::args().skip(1);
     let mut s=Settings{pool:POOL.into(),wallet:std::env::var("PEARL_WALLET").unwrap_or_default(),
-        worker:"Ada-FP8".into(),password:std::env::var("PEARL_POOL_PASS").unwrap_or_else(|_|"x".into()),gpu:0,seconds:0};
+        worker:"Ada-FP8".into(),password:std::env::var("PEARL_POOL_PASS").unwrap_or_else(|_|"x".into()),gpu:0,seconds:0,serial:false};
     while let Some(k)=args.next(){
         if k=="--help"||k=="-h"{println!("{HELP}");return Ok(None);}
-        if k=="--version"{println!("Pearl-Ada-Online 1.1.0 (CUDA SM89, payload ABI 1 / pipe v1, cert=4)");return Ok(None);}
+        if k=="--version"{println!("Pearl-Ada-Online 1.2.0-compatible (CUDA SM89, payload ABI 1 / pipe v1, cert=4)");return Ok(None);}
+        if k=="--check-pipe-contract"{
+            let path=args.next().context("contract fixture path missing")?;
+            ensure!(args.next().is_none(),"only one contract fixture path is permitted");
+            let mut bytes=Vec::with_capacity(41);
+            fs::File::open(path)?.take(41).read_to_end(&mut bytes)?;
+            let pin=PayloadContract::parse(&bytes)?;
+            println!("PIPE_CONTRACT PASS pipe=1 revision={} gates=0x{:x} scope=frame_only",pin.revision,pin.gates);
+            return Ok(None);
+        }
+        if k=="--serial"{s.serial=true;continue;}
         let v=args.next().context("option value missing")?;
         match k.as_str(){
             "--wallet"=>s.wallet=v,"--worker"=>s.worker=v,"--pool"=>s.pool=v,
@@ -338,7 +357,33 @@ impl Scratch{
     }
 }
 impl Drop for Scratch{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
-struct Gpu{ child:Arc<Mutex<Child>>, input:ChildStdin, output:BufReader<ChildStdout>, backend:Option<String>, stderr_join:Option<thread::JoinHandle<()>> }
+// The original hash-bound engine checks C ABI 1 before creating the child
+// GPU context. P0 authenticates the separate wire/geometry/capability contract.
+#[derive(Copy,Clone,Debug,PartialEq,Eq)]
+struct PayloadContract{revision:u32,gates:u32}
+impl PayloadContract{
+    fn parse(receipt:&[u8])->Result<Self>{
+        ensure!(receipt.len()==40&&&receipt[..8]==b"ADAPONL1","wrong CUDA online protocol magic or width");
+        let field=|i:usize|u32::from_le_bytes(receipt[8+4*i..12+4*i].try_into().expect("fixed handshake width"));
+        ensure!(field(0)==1&&field(1)!=0&&[field(2),field(3),field(4),field(5),field(6)]==[1600,10240,4096,16,32]&&field(7)&7==7,
+            "incompatible CUDA production payload: pipe/geometry/admission capabilities");
+        Ok(Self{revision:field(1),gates:field(7)})
+    }
+    fn verify_stable(self,reported:Self)->Result<()>{
+        ensure!(self==reported,"active CUDA revision or capabilities changed within a session");
+        Ok(())
+    }
+}
+fn pin_backend(current:&mut Option<String>,next:String,admission:bool)->Result<()>{
+    ensure!(!next.is_empty()&&next.len()<=96&&next.bytes().all(|b|b.is_ascii_alphanumeric()||b"_.-".contains(&b)),
+        "invalid CUDA backend identifier");
+    if admission{
+        ensure!(current.is_none(),"backend already pinned in this session");
+        *current=Some(next);
+    }else{ensure!(current.as_ref()==Some(&next),"active CUDA backend changed after admission");}
+    Ok(())
+}
+struct Gpu{ child:Arc<Mutex<Child>>, input:ChildStdin, output:BufReader<ChildStdout>, contract:Option<PayloadContract>, backend:Option<String>, stderr_join:Option<thread::JoinHandle<()>> }
 impl Gpu{
     fn start(exe:&Path,idx:u32)->Result<Self>{
         let mut child=Command::new(exe).arg("--gpu-loop-online89").arg(idx.to_string())
@@ -360,7 +405,7 @@ impl Gpu{
                 }
             }
         });
-        Ok(Self{child:Arc::new(Mutex::new(child)),input,output,backend:None,stderr_join:Some(stderr_join)})
+        Ok(Self{child:Arc::new(Mutex::new(child)),input,output,contract:None,backend:None,stderr_join:Some(stderr_join)})
     }
     fn io<T>(&mut self, f:impl FnOnce(&mut ChildStdin,&mut BufReader<ChildStdout>)->Result<T>)->Result<T>{
         let child=self.child.clone();
@@ -385,18 +430,22 @@ impl Gpu{
             let _=tx.send(()); r
         })
     }
+    fn exchange_contract(w:&mut ChildStdin,r:&mut BufReader<ChildStdout>)->Result<PayloadContract>{
+        w.write_all(b"P 0\n")?;w.flush()?;
+        let mut receipt=[0u8;40];
+        r.read_exact(&mut receipt).context("payload is missing the online v1 capability handshake")?;
+        PayloadContract::parse(&receipt)
+    }
     fn handshake(&mut self)->Result<()>{
-        self.io(|w,r|{
-            w.write_all(b"P 0\n")?;w.flush()?;
-            let mut receipt=[0u8;40];
-            r.read_exact(&mut receipt).context("payload is missing the online v1 capability handshake")?;
-            ensure!(&receipt[..8]==b"ADAPONL1","wrong CUDA online protocol magic");
-            let field=|i:usize|u32::from_le_bytes(receipt[8+4*i..12+4*i].try_into().expect("fixed handshake width"));
-            ensure!(field(0)==1&&field(1)>0&&[field(2),field(3),field(4),field(5),field(6)]==[1600,10240,4096,16,32]&&field(7)&7==7,
-                "incompatible CUDA production payload: pipe/geometry/admission capabilities");
-            trace!("[ADA_PAYLOAD] c_abi=1 pipe={} algorithm={} sm=89 geometry=1600x10240x4096 tile=16x32 gates=0x{:x}",field(0),field(1),field(7));
-            Ok(())
-        })
+        ensure!(self.contract.is_none(),"CUDA session already negotiated");
+        let pin=self.io(Self::exchange_contract)?;
+        trace!("[ADA_PAYLOAD] c_abi=1 pipe=1 algorithm={} sm=89 geometry=1600x10240x4096 tile=16x32 gates=0x{:x}",pin.revision,pin.gates);
+        self.contract=Some(pin);
+        Ok(())
+    }
+    fn active(&self)->Result<(u32,&str)>{
+        Ok((self.contract.context("CUDA session has no contract")?.revision,
+            self.backend.as_deref().context("CUDA session has no admitted backend")?))
     }
     fn quant(&mut self,seq:u32,rows:usize,raw:&[u8],no:&OperandNoise,meta:&[[u32;3]],admission:bool)->Result<Vec<u8>>{
         ensure!(raw.len()==rows*K&&no.e.len()==rows*32&&no.f.len()==K*32&&meta.len()==rows,"CUDA quantization input length mismatch");
@@ -419,6 +468,7 @@ impl Gpu{
         let path=path.to_str().context("Windows temporary path is not Unicode; choose an ASCII TEMP path")?;
         // The retained C/C++ payload has narrow std::ifstream path handling.
         ensure!(path.is_ascii()&&!path.contains(['\r','\n']),"set TEMP to an ASCII Windows path");
+        let pin=self.contract.context("CUDA scan without a negotiated contract")?;
         let mode=self.io(|w,r|{
             writeln!(w,"B 1\n{seq} {path}")?;w.flush()?;
             let mut admitted=false;
@@ -433,14 +483,20 @@ impl Gpu{
                 if let Some(mode)=line.trim_end().strip_prefix("[ADA_DONE_V1] "){
                     ensure!(!mode.is_empty()&&mode.len()<=96&&mode.bytes().all(|b|b.is_ascii_alphanumeric()||b"_.-".contains(&b))&&(!admission||admitted),
                         "invalid CUDA production backend receipt or missing real-job gate");
+                    // Quote the same child after completion and before any
+                    // result can reach workers, within the original I/O deadline.
+                    pin.verify_stable(Self::exchange_contract(w,r)?)?;
                     return Ok(mode.to_owned());
                 }
 
             }
             bail!("CUDA worker produced no bounded completion receipt")
         })?;
-        if admission{trace!("[ADA_BACKEND] name={mode}");self.backend=Some(mode);}
-        else{ensure!(self.backend.as_ref()==Some(&mode),"active CUDA backend changed after admission");}
+        pin_backend(&mut self.backend,mode,admission)?;
+        if admission{
+            let (revision,backend)=self.active()?;
+            trace!("[ADA_BACKEND] revision={revision} name={backend}");
+        }
         Ok(())
     }
 }
@@ -472,6 +528,61 @@ fn hit_file(path:&Path,idx:u32)->Result<Vec<u8>>{
         ensure!(id<TILES&&seen.insert(id),"CUDA duplicate or out-of-range hit");
     }
     Ok(r)
+}
+struct GroupWall{prepare_us:u128,gpu_batch_us:u128,verify_samples_us:u128}
+fn settle(cfg:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,epoch:u64,sequence:u32,job:&Job,
+    committed:&work::Work,hits:Vec<u8>,wall:GroupWall,next_send:&mut Option<Instant>)->Result<()>{
+    let GroupWall{prepare_us,gpu_batch_us,verify_samples_us}=wall;
+    let open=||!ui::stopping()&&(cfg.serial||cfg.seconds==0||start.elapsed()<Duration::from_secs(cfg.seconds));
+    let live=|wire:&mut Wire|->Result<bool>{
+        Ok(wire.ready()?&&wire.epoch==epoch&&wire.current.as_ref().is_some_and(|now|now.same(job)))
+    };
+    let count=hits.len()/36;
+    stats.hits+=count as u64;
+    if !live(wire)?{
+        stats.stale_jobs+=1;stats.stale_shares+=count as u64;
+        trace!("[ADA_STALE] epoch={epoch} stage=post_scan hits={count} credited=0");
+        return Ok(());
+    }
+    let mut verify_shares_us=0u128;
+    let mut submit_us=0u128;
+    for rec in hits.chunks_exact(36){
+        if !open(){break;}
+        if !live(wire)?{stats.stale_shares+=1;continue;}
+        let id=u32::from_le_bytes(rec[..4].try_into()?) as usize;
+        let t=Instant::now();
+        let bytes=committed.proof_bytes(id,&rec[4..])?;
+        verify_shares_us+=t.elapsed().as_micros();
+        let Some(bytes)=bytes else{stats.policy+=1;continue;};
+        stats.verified+=1;
+        if next_send.is_some_and(|d|Instant::now()<d){stats.limited+=1;continue;}
+        let params=json!({"job_id":job.id,"plain_proof":STANDARD.encode(bytes)});
+        if !open(){break;}
+        if !live(wire)?{stats.stale_shares+=1;continue;}
+        if !open(){break;}
+        let t=Instant::now();
+        let rid=match wire.send("mining.submit",params){Ok(id)=>id,Err(e)=>{stats.unknown+=1;return Err(e);}};
+        *next_send=Some(Instant::now()+Duration::from_secs(2));
+        stats.sent+=1;
+        let reply=match wire.ack(rid,"submit_read"){Ok(x)=>x,Err(e)=>{stats.unknown+=1;return Err(e);}};
+        submit_us+=t.elapsed().as_micros();
+        if reply["result"]==true&&reply["error"].is_null(){
+            stats.accepted+=1;stats.update_console();trace!("[ADA_SHARE] epoch={epoch} result=accepted");
+        }else{
+            stats.rejected+=1;stats.update_console();let c=code(&reply);
+            trace!("[ADA_SHARE] epoch={epoch} result=rejected code={c:?}");
+            ensure!(c==Some(21),"locally verified share rejected by pool (non-stale code)");
+        }
+    }
+    if !open(){return Ok(());}
+    if !live(wire)?{
+        stats.stale_jobs+=1;
+        trace!("[ADA_STALE] epoch={epoch} stage=post_verification credited=0");
+        return Ok(());
+    }
+    stats.work+=1;stats.update_console();
+    trace!("[ADA_GROUP] epoch={epoch} seq={sequence} macs={MACS} hits={count} prepare_us={prepare_us} gpu_batch_us={gpu_batch_us} verify_samples_us={verify_samples_us} verify_shares_us={verify_shares_us} submit_us={submit_us}");
+    Ok(())
 }
 fn session(s:&Settings,engine:&Path,start:Instant,session_id:u64,stats:&mut Stats)->Result<()>{
         ui::phase(ui::Phase::Starting);
@@ -522,55 +633,17 @@ fn session(s:&Settings,engine:&Path,start:Instant,session_id:u64,stats:&mut Stat
                 admitted=true;
                 ui::phase(ui::Phase::Mining);
                 trace!("[ADA_ADMISSION] epoch={epoch} gpu_all_tiles={TILES} official_samples=16 credit=0 PASS");
+                if !s.serial{return pipeline::run(s,&mut wire,stats,start,gpu,cache,sequence,next_send);}
+                let (revision,backend)=gpu.active()?;
+                trace!("[ADA_PIPELINE] enabled=0 algorithm={revision} backend={backend}");
                 continue;
             }
             let t=Instant::now();
             committed.check_resident(&dir.0)?;
             let hits=hit_file(&dir.0,s.gpu)?;
             let verify_samples_us=t.elapsed().as_micros();
-            let count=hits.len()/36;
-            stats.hits+=count as u64;
-            if !wire.ready()?||wire.epoch!=epoch{
-                stats.stale_jobs+=1;stats.stale_shares+=count as u64;
-                trace!("[ADA_STALE] epoch={epoch} stage=post_scan hits={count} credited=0");
-                continue;
-            }
-            let mut verify_shares_us=0u128;
-            let mut submit_us=0u128;
-            for rec in hits.chunks_exact(36){
-                if ui::stopping(){break;}
-                if !wire.ready()?||wire.epoch!=epoch{stats.stale_shares+=1;continue;}
-                let id=u32::from_le_bytes(rec[..4].try_into()?) as usize;
-                let t=Instant::now();
-                let bytes=committed.proof_bytes(id,&rec[4..])?;
-                verify_shares_us+=t.elapsed().as_micros();
-                let Some(bytes)=bytes else{stats.policy+=1;continue;};
-                stats.verified+=1;
-                if next_send.is_some_and(|d|Instant::now()<d){stats.limited+=1;continue;}
-                let params=json!({"job_id":job.id,"plain_proof":STANDARD.encode(bytes)});
-                if !wire.ready()?||wire.epoch!=epoch{stats.stale_shares+=1;continue;}
-                let t=Instant::now();
-                let rid=match wire.send("mining.submit",params){Ok(id)=>id,Err(e)=>{stats.unknown+=1;return Err(e);}};
-                next_send=Some(Instant::now()+Duration::from_secs(2));
-                stats.sent+=1;
-                let reply=match wire.ack(rid,"submit_read"){Ok(x)=>x,Err(e)=>{stats.unknown+=1;return Err(e);}};
-                submit_us+=t.elapsed().as_micros();
-                if reply["result"]==true&&reply["error"].is_null(){
-                    stats.accepted+=1;stats.update_console();trace!("[ADA_SHARE] epoch={epoch} result=accepted");
-                }else{
-                    stats.rejected+=1;stats.update_console();let c=code(&reply);
-                    trace!("[ADA_SHARE] epoch={epoch} result=rejected code={c:?}");
-                    ensure!(c==Some(21),"locally verified share rejected by pool (non-stale code)");
-                }
-            }
-            if ui::stopping(){break;}
-            if !wire.ready()?||wire.epoch!=epoch{
-                stats.stale_jobs+=1;
-                trace!("[ADA_STALE] epoch={epoch} stage=post_verification credited=0");
-                continue;
-            }
-            stats.work+=1;stats.update_console();
-            trace!("[ADA_GROUP] epoch={epoch} seq={sequence} macs={MACS} hits={count} prepare_us={prepare_us} gpu_batch_us={gpu_batch_us} verify_samples_us={verify_samples_us} verify_shares_us={verify_shares_us} submit_us={submit_us}");
+            settle(s,&mut wire,stats,start,epoch,sequence,&job,&committed,hits,
+                GroupWall{prepare_us,gpu_batch_us,verify_samples_us},&mut next_send)?;
             if last_log.elapsed()>=Duration::from_secs(5){stats.log(start.elapsed().as_secs_f64(),wire.last_valid_epoch);last_log=Instant::now();}
         }
         stats.log(start.elapsed().as_secs_f64(),wire.last_valid_epoch);Ok(())
@@ -630,5 +703,74 @@ fn main()->std::process::ExitCode{
         Ok(true)=>std::process::ExitCode::SUCCESS,
         Ok(false)=>std::process::ExitCode::FAILURE,
         Err(e)=>{eprintln!("Could not start: {e}");std::process::ExitCode::FAILURE}
+    }
+}
+
+#[cfg(test)]
+mod pipeline_wire_tests{
+    use super::*;
+    use std::net::TcpListener;
+    #[test]
+    fn half_frame_blocks_gating_and_new_target_invalidates_old_lease(){
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket=TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer,_)=listener.accept().unwrap();
+        let gate=Arc::new(AtomicU64::new(0));
+        let job=Job{id:"test-only".into(),header:IncompleteBlockHeader::default(),
+            parent:BlockHeader::default(),bits:0x1d00ffff};
+        let old=pipeline_state::Key{seq:1,epoch:11,bits:job.bits};
+        let mut w=Wire{socket,rx:Vec::new(),next_id:0,epoch:11,last_valid_epoch:Some(11),current:Some(job),
+            pipeline_epoch:Some(gate.clone())};
+        assert!(w.ready().unwrap());assert_eq!(gate.load(Ordering::Acquire),11);
+        peer.write_all(br#"{"method":"mining.set_difficulty","params":{"share_bits":"#).unwrap();
+        let end=Instant::now()+Duration::from_secs(2);
+        while w.ready().unwrap(){assert!(Instant::now()<end);thread::sleep(Duration::from_millis(1));}
+        assert_eq!(w.epoch,11);assert_eq!(gate.load(Ordering::Acquire),0);
+        assert!(!old.current(w.epoch,w.current.as_ref().unwrap().bits,false));
+        peer.write_all(b"486604735}}\n").unwrap(); // 0x1d00ffbf: changed effective target
+        let end=Instant::now()+Duration::from_secs(2);
+        while !w.ready().unwrap(){assert!(Instant::now()<end);thread::sleep(Duration::from_millis(1));}
+        assert_eq!(w.epoch,12);assert_eq!(gate.load(Ordering::Acquire),12);
+        assert_ne!(w.current.as_ref().unwrap().bits,old.bits);
+        assert!(!old.current(w.epoch,w.current.as_ref().unwrap().bits,true));
+    }
+}
+
+#[cfg(test)]
+mod payload_contract_tests{
+    use super::*;
+    fn receipt(revision:u32,pipe:u32,gates:u32,m:u32)->Vec<u8>{
+        b"ADAPONL1".iter().copied().chain([pipe,revision,m,10240,4096,16,32,gates].into_iter().flat_map(u32::to_le_bytes)).collect()
+    }
+    #[test]
+    fn arbitrary_positive_revision_and_additional_stable_caps_are_accepted(){
+        for r in [60,64,2147483648,u32::MAX]{
+            let raw=receipt(r,1,0x80000007,1600);
+            let got=PayloadContract::parse(&raw).unwrap();
+            assert_eq!(got,PayloadContract{revision:r,gates:0x80000007});
+            assert!(got.verify_stable(PayloadContract::parse(&raw).unwrap()).is_ok());
+        }
+    }
+    #[test]
+    fn wrong_pipe_geometry_required_capabilities_width_or_magic_fail(){
+        for raw in [receipt(0,1,7,1600),receipt(64,2,7,1600),receipt(64,1,3,1600),receipt(64,1,7,1599)]{
+            assert!(PayloadContract::parse(&raw).is_err());
+        }
+        let mut raw=receipt(64,1,7,1600);
+        assert!(PayloadContract::parse(&raw[..39]).is_err());
+        raw[0]=b'X';assert!(PayloadContract::parse(&raw).is_err());
+    }
+    #[test]
+    fn revision_caps_and_backend_must_not_drift_after_admission(){
+        let accepted=PayloadContract::parse(&receipt(64,1,7,1600)).unwrap();
+        assert!(accepted.verify_stable(PayloadContract::parse(&receipt(65,1,7,1600)).unwrap()).is_err());
+        assert!(accepted.verify_stable(PayloadContract::parse(&receipt(64,1,15,1600)).unwrap()).is_err());
+        let mut pin=None;
+        assert!(pin_backend(&mut pin,"Blaze99.experimental".into(),false).is_err());
+        assert!(pin_backend(&mut pin,"Blaze99.experimental".into(),true).is_ok());
+        assert!(pin_backend(&mut pin,"Blaze99.experimental".into(),false).is_ok());
+        assert!(pin_backend(&mut pin,"Blaze99.experimental".into(),true).is_err());
+        assert!(pin_backend(&mut pin,"Else".into(),false).is_err());
+        assert!(pin_backend(&mut None,"unsafe\nmode".into(),true).is_err());
     }
 }

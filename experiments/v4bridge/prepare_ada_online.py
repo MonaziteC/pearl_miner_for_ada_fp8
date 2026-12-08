@@ -27,3 +27,8 @@ shutil.copyfile(bridge / "ada_online_cli.rs", dest)
 console = dest.parent / "ada_online_console"
 console.mkdir(exist_ok=True)
 shutil.copyfile(bridge / "ada_online_console.rs", console / "mod.rs")
+
+pipeline = dest.parent / "ada_online_pipeline"
+pipeline.mkdir(exist_ok=True)
+shutil.copyfile(bridge / "ada_online_pipeline.rs", pipeline / "run.rs")
+shutil.copyfile(bridge / "ada_pipeline_state.rs", pipeline / "state.rs")
