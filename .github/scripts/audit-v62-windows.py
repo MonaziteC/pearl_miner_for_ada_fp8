@@ -74,9 +74,9 @@ for label, bit in (("MODE18", "0"), ("SPLIT33", "1")):
             re.search(r"\b(?:LDL|STL)(?:[.\s])", body) is None,
             f"{label}: missing native opcodes or local memory op")
     linked_code[label] = body
-    rtz = len(re.findall(r"\bI2F(?:\.[A-Z0-9]+)*\.RZ\b", body))
-    if bit == "1":
-        require(rtz > 0, "Split33 unsigned convert RTZ absent from final SASS")
+    # Ada lowers cvt.rz.f32.u32 to I2FP, not the older I2F mnemonic.
+    rtz = len(re.findall(r"\bI2FP\.F32\.U32\.RZ\b", body))
+    require((rtz > 0) == (bit == "1"), f"{label}: wrong unsigned RTZ opcode inventory: {rtz}")
     summary[label] = {"symbol": symbol, **fields, "i2f_rz": rtz}
 require(linked_code["MODE18"] != linked_code["SPLIT33"], "kernel bodies both identical")
 info = {
