@@ -14,7 +14,10 @@ impl Span{
     fn us(self)->u128{self.b.saturating_sub(self.a)}
     fn intersection(self,other:Self)->u128{self.b.min(other.b).saturating_sub(self.a.max(other.a))}
 }
-#[derive(Default,Clone,Copy)] struct Timings{cpu:Span,quant:Span,scan:Span,verify:Span,sample:[u128;2]}
+#[derive(Default,Clone,Copy)] struct Timings{
+    cpu:Span,quant:Span,scan:Span,verify:Span,sample:[u128;2],
+    reserve_us:u128,gpu_dispatch_us:u128,verify_dispatch_us:u128,
+}
 struct Lease{key:Key,job:Job,tmp:Scratch,times:Timings}
 struct Prepared{lease:Lease,plan:work::PipelinePlan}
 struct Scanned{lease:Lease,committed:work::Work}
@@ -93,19 +96,21 @@ fn verify_worker(idx:u32,rx:Receiver<Scanned>,tx:SyncSender<Event>,live:&Live,or
 fn current(wire:&Wire,lease:&Lease,ready:bool)->bool{
     wire.current.as_ref().is_some_and(|job|lease.key.current(wire.epoch,job.bits,ready)&&job.same(&lease.job))
 }
-fn on_event(e:Event,book:&mut Book<Checked>,gpu:&SyncSender<Prepared>,verify:&SyncSender<Scanned>,wire:&Wire,ready:bool,stats:&mut Stats)->Result<()>{
+fn on_event(e:Event,book:&mut Book<Checked>,gpu:&SyncSender<Prepared>,verify:&SyncSender<Scanned>,wire:&Wire,ready:bool,stats:&mut Stats,origin:Instant)->Result<()>{
     match e{
-        Event::Prepared(p)=>{
+        Event::Prepared(mut p)=>{
             let k=p.lease.key;
             if current(wire,&p.lease,ready){
                 ensure!(book.transition(k,Stage::Prepare,Stage::Gpu),"invalid prepared lease state");
+                p.lease.times.gpu_dispatch_us=origin.elapsed().as_micros();
                 gpu.try_send(p).map_err(|_|anyhow::anyhow!("GPU lease mailbox unexpectedly full or closed"))?;
             }else{stale(k,Stage::Prepare,book,stats)?;}
         }
-        Event::Scanned(p)=>{
+        Event::Scanned(mut p)=>{
             let k=p.lease.key;
             if current(wire,&p.lease,ready){
                 ensure!(book.transition(k,Stage::Gpu,Stage::Verify),"invalid scanned lease state");
+                p.lease.times.verify_dispatch_us=origin.elapsed().as_micros();
                 verify.try_send(p).map_err(|_|anyhow::anyhow!("verifier lease mailbox unexpectedly full or closed"))?;
             }else{stale(k,Stage::Gpu,book,stats)?;}
         }
@@ -159,10 +164,10 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
                 if wire.current.is_some(){last_job=Instant::now();}
                 else{ensure!(last_job.elapsed()<Duration::from_secs(90),"no valid V4 work available");}
                 ui::phase(if ready&&wire.current.is_some(){ui::Phase::Mining}else{ui::Phase::Waiting});
-                if let Some(e)=pending.take(){on_event(e,&mut book,&gt,&vt,wire,ready,stats)?;}
+                if let Some(e)=pending.take(){on_event(e,&mut book,&gt,&vt,wire,ready,stats,start)?;}
                 for _ in 0..MAX_LEASES*3{
                     match er.try_recv(){
-                        Ok(e)=>on_event(e,&mut book,&gt,&vt,wire,ready,stats)?,
+                        Ok(e)=>on_event(e,&mut book,&gt,&vt,wire,ready,stats,start)?,
                         Err(TryRecvError::Empty)=>break,
                         Err(TryRecvError::Disconnected)=>bail!("pipeline workers disconnected"),
                     }
@@ -174,6 +179,7 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
                     let ready=wire.ready()?;
                     if !ready&&k.epoch==wire.epoch{break;}
                     let (_,data)=book.retire().context("missing ordered retirement")?;
+                    let retired_us=start.elapsed().as_micros();
                     if let Some(data)=data{
                         let t=data.lease.times;
                         let (prep_overlap,verify_overlap)=previous.map_or((0,0),|p|(
@@ -184,8 +190,12 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
                             k.epoch,k.seq,t.quant.us(),t.sample[0],t.sample[1]);
                         // Only the network owner sees this, after ordered
                         // ledger retirement and both original official checks.
+                        let prior_credit=stats.work;
                         settle(s,wire,stats,start,k.epoch,k.seq,&data.lease.job,&data.committed,data.hits,
                             GroupWall{prepare_us:t.cpu.us()+t.quant.us(),gpu_batch_us:t.scan.us(),verify_samples_us:t.verify.us()},&mut next_send)?;
+                        let settled_us=start.elapsed().as_micros();
+                        trace!("[ADA_PIPELINE_TIMELINE] epoch={} seq={} reserved_us={} cpu_begin_us={} cpu_end_us={} gpu_handoff_us={} gpu_begin_us={} quant_done_us={} scan_begin_us={} gpu_done_us={} verify_handoff_us={} verify_begin_us={} verify_done_us={} retire_us={retired_us} settle_done_us={settled_us} credited={} timebase=host_session",
+                            k.epoch,k.seq,t.reserve_us,t.cpu.a,t.cpu.b,t.gpu_dispatch_us,t.quant.a,t.quant.b,t.scan.a,t.scan.b,t.verify_dispatch_us,t.verify.a,t.verify.b,u8::from(stats.work!=prior_credit));
                     }
                 }
                 if !has_time(s,start){break;}
@@ -195,7 +205,8 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
                         let key=Key{seq,epoch:wire.epoch,bits:job.bits};
                         let tmp=Scratch::create()?;
                         ensure!(book.reserve(key),"lease cap or monotonicity violated");
-                        pt.try_send(Lease{key,job,tmp,times:Timings::default()})
+                        let times=Timings{reserve_us:start.elapsed().as_micros(),..Timings::default()};
+                        pt.try_send(Lease{key,job,tmp,times})
                             .map_err(|_|anyhow::anyhow!("CPU lease mailbox unexpectedly full or closed"))?;
                     }
                 }

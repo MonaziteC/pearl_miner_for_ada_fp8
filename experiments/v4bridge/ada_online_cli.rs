@@ -96,6 +96,17 @@ impl Job{
     fn same(&self,r:&Self)->bool{
         self.id==r.id&&self.header.to_bytes()==r.header.to_bytes()&&self.parent.to_bytes()==r.parent.to_bytes()&&self.bits==r.bits
     }
+    fn match_id(&self)->String{
+        // Comparable across fresh processes when the authenticated pool
+        // work and effective target really match. Never log raw Job values.
+        let mut h=blake3::Hasher::new_derive_key("Pearl Ada performance match fingerprint v1");
+        h.update(&(self.id.len() as u32).to_le_bytes());
+        h.update(self.id.as_bytes());
+        h.update(&self.header.to_bytes());
+        h.update(&self.parent.to_bytes());
+        h.update(&self.bits.to_le_bytes());
+        h.finalize().to_hex()[..32].to_owned()
+    }
     fn parse(v:&Value)->Result<Self>{
         ensure!(v.is_object(),"expected named V4 mining.notify");
         let versions=[v.get("required_cert_version"),v.get("cert_version")];
@@ -236,7 +247,7 @@ impl Wire{
         if let Some(j)=&self.current{
             self.last_valid_epoch=Some(self.epoch);
             // Never print the raw job ID, which is an untrusted server string.
-            trace!("[ADA_JOB] epoch={} cert=4 share_nbits={:08x} reason={reason}",self.epoch,j.bits);
+            trace!("[ADA_JOB] epoch={} cert=4 share_nbits={:08x} match_id={} reason={reason}",self.epoch,j.bits,j.match_id());
         }else{trace!("[ADA_JOB_WAIT] epoch={} reason={reason}",self.epoch);}
         Ok(())
     }
@@ -773,4 +784,16 @@ mod payload_contract_tests{
         assert!(pin_backend(&mut pin,"Else".into(),false).is_err());
         assert!(pin_backend(&mut None,"unsafe\nmode".into(),true).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn production_match_fingerprint_includes_effective_target_and_job_identity(){
+    let a=Job{id:"fixture".into(),header:IncompleteBlockHeader::default(),parent:BlockHeader::default(),bits:0x1d00ffff};
+    let mut b=a.clone();
+    assert_eq!(a.match_id(),b.match_id());
+    assert_eq!(a.match_id().len(),32);
+    assert!(a.match_id().bytes().all(|v|v.is_ascii_hexdigit()));
+    b.bits^=1;assert_ne!(a.match_id(),b.match_id());
+    b.bits=a.bits;b.id.push('x');assert_ne!(a.match_id(),b.match_id());
 }

@@ -1,6 +1,7 @@
 #include "scan_common.cuh"
 #include "scan_runtime.cuh"
 #include "scan_host_api.cuh"
+#include "ada_v65_mode.h"
 #include <iostream>
 #ifdef _WIN32
 #include <io.h>
@@ -110,7 +111,7 @@ __global__ void quant26(const uint8_t* raw,const uint32_t* row,const uint32_t* n
 __global__ void quant_samples27(const uint8_t* q,uint8_t* samples,size_t cells){
     int i=threadIdx.x;if(i<64){size_t at=(size_t(i/4)*(cells/4-1)/15)*4+i%4;samples[i]=q[at];}
 }
-static constexpr unsigned payload_algorithm_version=64u;
+static constexpr unsigned payload_algorithm_version=65u;
 
 static int gpu_loop26(int dev,bool online_ada=false){
 #ifdef _WIN32
@@ -118,6 +119,9 @@ static int gpu_loop26(int dev,bool online_ada=false){
 #endif
     ck(cudaSetDevice(dev));cudaDeviceProp prop{};ck(cudaGetDeviceProperties(&prop,dev));
     if(online_ada&&(prop.major!=8||prop.minor!=9))throw std::runtime_error("online miner requires an Ada SM89 device; no fallback");
+    const bool receipt_overlap=online_ada&&ada_v65_overlap();
+    if(receipt_overlap&&prop.asyncEngineCount<1)throw std::runtime_error("V65 trial needs a CUDA copy engine");
+    if(online_ada)std::fprintf(stderr,"[ADA_V65_RECEIPT_MODE] requested=%s\n",receipt_overlap?"overlap":"sync");
     const int maxm=10240,n=4096;bool native=prop.major==12;
     Buffer<uint8_t> a(maxm*32),b(n*32),ad(maxm*32*5),bd(n*32*5),lut(256*5);
     Buffer<uint8_t> raw(size_t(maxm)*n),quant(size_t(maxm)*n);Buffer<uint32_t> rows(size_t(maxm)*3);
@@ -166,7 +170,8 @@ static int gpu_loop26(int dev,bool online_ada=false){
                 std::ifstream in(item.second+"/worker-stats.txt");if(!(in>>mode))throw std::runtime_error("worker stats missing");
                 if(online_ada&&mode!="SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR"&&mode!="SCAN32_4x2_V64_XPLANE")throw std::runtime_error("online exact MODE18/V64 admission failed");
             }else{
-                int rc=queue_batch28(batch,jobs,dev,mode);if(rc)return rc;
+                int rc=receipt_overlap?queue_batch65(batch,jobs,dev,mode):queue_batch28(batch,jobs,dev,mode);
+                if(rc)return rc;
             }
             for(auto& item:batch)jobs.erase(item.first);
             std::printf(online_ada?"[ADA_DONE_V1] %s\n":"[GPU_DONE25] %s\n",mode.c_str());continue;
@@ -188,9 +193,18 @@ static int gpu_loop26(int dev,bool online_ada=false){
             if(!cached)scan_encode15<5,2,8><<<(n*32+127)/128,128>>>(b.p,lut.p,bd.p,bm.p,n,32);
             noise38_exact<<<((m/16)*(n/8)+3)/4,128>>>(a.p,b.p,ad.p,bd.p,am.p,bm.p,out.p,m,n);
         }
-        ck(cudaGetLastError());quant26<<<(cells/4+255)/256,256>>>(raw.p,rows.p,out.p,quant.p,m,n);ck(cudaGetLastError());
-        auto store=std::make_shared<Buffer<uint8_t>>(cells);
-        ck(cudaMemcpyAsync(store->p,quant.p,cells,cudaMemcpyDeviceToDevice));
+        ck(cudaGetLastError());
+        std::shared_ptr<Buffer<uint8_t>> store;
+        if(receipt_overlap){
+            // The exact same quant kernel writes the retained lease allocation.
+            // Keep the original quant samples and all ACK/freshness ordering.
+            store=std::make_shared<Buffer<uint8_t>>(cells);
+            quant26<<<(cells/4+255)/256,256>>>(raw.p,rows.p,out.p,store->p,m,n);ck(cudaGetLastError());
+        }else{
+            quant26<<<(cells/4+255)/256,256>>>(raw.p,rows.p,out.p,quant.p,m,n);ck(cudaGetLastError());
+            store=std::make_shared<Buffer<uint8_t>>(cells);
+            ck(cudaMemcpyAsync(store->p,quant.p,cells,cudaMemcpyDeviceToDevice));
+        }
         quant_samples27<<<1,64>>>(store->p,qsample.p,cells);ck(cudaGetLastError());
         uint8_t check[64];ck(cudaMemcpy(check,qsample.p,64,cudaMemcpyDeviceToHost));
         if(cal)ck(cudaMemcpy(hq.data(),store->p,cells,cudaMemcpyDeviceToHost));

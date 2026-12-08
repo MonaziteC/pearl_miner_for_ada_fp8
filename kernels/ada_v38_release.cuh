@@ -40,6 +40,7 @@ static std::vector<uint64_t> pack59_lut(){
     }
     return p;
 }
+#include "ada_v65_receipt.cuh"
 struct ScanBuffers25{
     Buffer<uint8_t> da,db,ad,bd;
     Buffer<Meta15> am,bm;Buffer<uint32_t> dk,dt,count,hits,dig;
@@ -374,6 +375,22 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
                     parts1[0],parts1[1],parts1[2],parts2[0],parts2[1],parts2[2]);
                 if(select){bestname=ADA_V64_BACKEND;best=(b1+b2)*0.5f;}
             }
+            if(ada_v65_overlap()){
+                if(std::strcmp(bestname,ADA_V64_BACKEND))
+                    throw std::runtime_error("V65 candidate requires the original XPlane admission to win");
+                const uint32_t ids[]={le(samples.data()),le(samples.data()+36)};
+                const auto trial=v65_receipt(*job,dev,key,bound,ids);
+                if(trial.digest!=bestdig||trial.hits!=besthits)throw std::runtime_error("V65 split digest/hit admission mismatch");
+                for(int i=0;i<2;++i){
+                    const uint8_t* sample_strips=trial.strips+i*v65::sample_bytes;
+                    if(std::memcmp(sample_strips,a.data()+size_t(v65::row(ids[i]))*v65::strip_a,v65::strip_a)||
+                       std::memcmp(sample_strips+v65::strip_a,b.data()+size_t(v65::column(ids[i]))*v65::strip_b,v65::strip_b))
+                        throw std::runtime_error("V65 pinned raw sample stripes mismatch");
+                }
+                if(v65_receipt(*job,dev,key,bound,ids,false).hits!=besthits)
+                    throw std::runtime_error("V65 digest-disabled hit set mismatch");
+                std::printf("[ADA_V65_ADMISSION] slices=2 actual_job=1 original_tiles=%d digest_exact=1 raw_strips=2 digest_disabled_hits=1 credit=0 PASS\n",tiles);
+            }
             std::printf("[ADA_CUDA_ADMISSION] device=%d sm=89 modes=4,18 all_tiles=%d official_samples=%d exact_hit_sets=1 digest_disabled_hits=1 PASS\n",dev,tiles,ns);
         }
         if(bestdig.empty()){fail=true;continue;}
@@ -526,5 +543,47 @@ int queue_batch28(const std::vector<std::pair<unsigned,std::string>>& batch,cons
     double collect=std::chrono::duration<double>(std::chrono::steady_clock::now()-submitted).count();
     double wall=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
     std::printf("[QUEUE_BATCH28] device=%d jobs=%zu B_pack_reuse=%u gpu_span_ms=%.6f collect_s=%.6f wall_s=%.6f\n",dev,batch.size(),b_reuse,total_ms,collect,wall);
+    return 0;
+}
+
+// Production B-1 receipt for the explicit V65 experimental arm; same pipe,
+// filenames, threshold decision, sample bytes and credit rules as queue28.
+int queue_batch65(const std::vector<std::pair<unsigned,std::string>>& batch,const std::map<unsigned,ResidentJob27>& jobs,int dev,const std::string& mode){
+    if(batch.size()!=1||mode!=ADA_V64_BACKEND)throw std::runtime_error("V65 requires a single admitted XPlane work lease");
+    ck(cudaSetDevice(dev));
+    auto start=std::chrono::steady_clock::now();
+    const auto& item=batch.front();const auto& dir=item.second;
+    auto p=read(dir+"/params.bin",84),samples=read(dir+"/samples.bin",72);
+    if(std::memcmp(p.data(),"PRLSCN01",8)||le(p.data()+8)!=v65::m||le(p.data()+12)!=v65::n||
+       le(p.data()+16)!=v65::k||!std::ifstream(dir+"/deferred26.flag").good())
+        throw std::runtime_error("bad V65 work/shape metadata");
+    uint32_t key[8],bound[8];
+    for(int i=0;i<8;++i){key[i]=le(p.data()+20+4*i);bound[i]=le(p.data()+52+4*i);}
+    const uint32_t ids[]={le(samples.data()),le(samples.data()+36)};
+    auto ready=std::chrono::steady_clock::now();
+    const auto r=v65_receipt(jobs.at(item.first),dev,key,bound,ids);
+    auto validated=std::chrono::steady_clock::now();
+    auto put=[](std::ofstream& f,uint32_t x){char b[4];for(int j=0;j<4;++j)b[j]=char(x>>(8*j));f.write(b,4);};
+    std::ofstream hits(dir+"/gpu-"+std::to_string(dev)+".bin",std::ios::binary);
+    std::ofstream samples_out(dir+"/gpu-samples.bin",std::ios::binary),strips_out(dir+"/gpu-strips.bin",std::ios::binary);
+    std::ofstream stats(dir+"/worker-stats.txt");
+    for(uint32_t hit:r.hits){
+        const uint32_t id=(hit>>16)*v65::cols+(hit&65535u);
+        put(hits,id);for(int j=0;j<8;++j)put(hits,r.digest[size_t(id)*8+j]);
+    }
+    for(uint32_t id:ids){put(samples_out,id);for(int j=0;j<8;++j)put(samples_out,r.digest[size_t(id)*8+j]);}
+    strips_out.write(reinterpret_cast<const char*>(r.strips),2*v65::sample_bytes);
+    stats.precision(10);stats<<mode<<" "<<r.kernel0_ms+r.kernel1_ms<<"\n";
+    hits.close();samples_out.close();strips_out.close();stats.close();
+    if(!hits||!samples_out||!strips_out||!stats)throw std::runtime_error("V65 receipt publish failed");
+    auto done=std::chrono::steady_clock::now();
+    auto ms=[](auto a,auto b){return std::chrono::duration<double,std::milli>(b-a).count();};
+    const double scan=r.kernel0_ms+r.kernel1_ms,full=scan+r.prep_ms;
+    std::printf("[ADA_V65_RECEIPT] seq=%u arm=overlap meta_ms=%.6f enqueue_ms=%.6f wait0_ms=%.6f host_check0_ms=%.6f wait1_ms=%.6f host_check1_ms=%.6f publish_ms=%.6f sample_d2h_ms=%.6f scan0_ms=%.6f scan1_ms=%.6f copy0_scan1_interval_ms=%.6f b_rebuilt=%d exact_tiles=%d deferred_samples=2\n",
+        item.first,ms(start,ready),r.enqueue_ms,r.wait0_ms,r.verify0_ms,r.wait1_ms,r.verify1_ms,ms(validated,done),
+        r.strips_ms,r.kernel0_ms,r.kernel1_ms,r.async_copy_interval_ms,int(r.rebuilt_b),v65::tiles);
+    std::printf("[SCAN_QUEUE28] device=%d seq=%u backend=%s pack_ms=%.6f scan_ms=%.6f full_ms=%.6f full_TMAC_s=%.6f hits=%zu all_digest_decisions=PASS deferred_samples=2\n",
+        dev,item.first,mode.c_str(),r.prep_ms,scan,full,double(v65::m)*v65::n*v65::k/(full*1e9),r.hits.size());
+    std::printf("[ADA_V65_RECEIPT_TOTAL] seq=%u owner_batch_ms=%.6f full_tiles=%d\n",item.first,ms(start,done),v65::tiles);
     return 0;
 }

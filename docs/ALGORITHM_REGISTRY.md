@@ -89,3 +89,5 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 | V62 exact split-to-signed33 | VARIANT / keep signed33 sign through exact same K32 | E01, A09, V31/V50 | Candidate only; matched real admission/resource and time thresholds required | [V62 split signed33](algorithm-proposals/V62-split-signed33.md) |
 
 | V64 XPlane exponent sidecar | A09/E01 VARIANT on V62 Split33; exact once-per-row/K32 exponent-mask generation with same-stream copying | V27/V30/V48/V59/V62/V63 | Candidate; subject to strict SM89 resource limits and original real-job ABBA | [V64 proof/budget](algorithm-proposals/V64-xplane-sidecar.md) |
+
+| V65 overlapped exact B receipt | E05 variant of original queue28/V64; two exact tile slabs, pinned async receipt, direct resident Q | V30/V50/V64 | Private candidate, same authenticated job ABBA/live only | [V65 receipt proof](algorithm-proposals/V65-receipt-overlap.md) |
