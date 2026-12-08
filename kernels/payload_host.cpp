@@ -18,9 +18,9 @@ int main(int argc, char** argv) {
     }
 
     const auto dll_path = std::filesystem::path(module_path).parent_path() / L"fp8-payload.dll";
-    HMODULE module = LoadLibraryExW(dll_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    HMODULE module = LoadLibraryExW(dll_path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!module) {
-        std::fprintf(stderr, "[PAYLOAD] ERROR cannot load fp8-payload.dll (Win32 error %lu). Extract the separate V42 payload beside fp8-engine.exe.\n", GetLastError());
+        std::fprintf(stderr, "[PAYLOAD] ERROR cannot load fp8-payload.dll (Win32 error %lu). Extract the compatible online payload beside fp8-engine.exe.\n", GetLastError());
         return 126;
     }
 
@@ -34,8 +34,8 @@ int main(int argc, char** argv) {
 
     const unsigned int abi_version = abi();
     const unsigned int algorithm_version = version();
-    if (abi_version != 1u) {
-        std::fprintf(stderr, "[PAYLOAD] ERROR ABI mismatch: host=1 payload=%u\n", abi_version);
+    if (abi_version != 1u || algorithm_version == 0u) {
+        std::fprintf(stderr, "[PAYLOAD] ERROR invalid payload version: required_abi=1 payload_abi=%u algorithm=%u\n", abi_version, algorithm_version);
         return 126;
     }
 

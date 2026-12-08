@@ -110,11 +110,14 @@ __global__ void quant26(const uint8_t* raw,const uint32_t* row,const uint32_t* n
 __global__ void quant_samples27(const uint8_t* q,uint8_t* samples,size_t cells){
     int i=threadIdx.x;if(i<64){size_t at=(size_t(i/4)*(cells/4-1)/15)*4+i%4;samples[i]=q[at];}
 }
-static int gpu_loop26(int dev){
+static constexpr unsigned payload_algorithm_version=60u;
+
+static int gpu_loop26(int dev,bool online_ada=false){
 #ifdef _WIN32
     _setmode(_fileno(stdin),_O_BINARY);_setmode(_fileno(stdout),_O_BINARY);
 #endif
     ck(cudaSetDevice(dev));cudaDeviceProp prop{};ck(cudaGetDeviceProperties(&prop,dev));
+    if(online_ada&&(prop.major!=8||prop.minor!=9))throw std::runtime_error("online miner requires an Ada SM89 device; no fallback");
     const int maxm=10240,n=4096;bool native=prop.major==12;
     Buffer<uint8_t> a(maxm*32),b(n*32),ad(maxm*32*5),bd(n*32*5),lut(256*5);
     Buffer<uint8_t> raw(size_t(maxm)*n),quant(size_t(maxm)*n);Buffer<uint32_t> rows(size_t(maxm)*3);
@@ -122,7 +125,7 @@ static int gpu_loop26(int dev){
     auto table=toom_table14<64>();ck(cudaMemcpy(lut.p,table.data(),table.size(),cudaMemcpyHostToDevice));
     std::vector<uint8_t> ea(maxm*32),fb(n*32),last_f;
     std::vector<uint8_t> hr(size_t(maxm)*n),hq(size_t(maxm)*n);std::vector<uint32_t> meta(size_t(maxm)*3);
-    std::string mode="AUTO";char cmd[32768];
+    std::string mode=online_ada?"ADA_ONLINE18_ADMIT":"AUTO";char cmd[32768];
     std::map<unsigned,ResidentJob27> jobs;
     std::shared_ptr<Buffer<uint8_t>> current_b;
     Buffer<uint8_t> qsample(64);
@@ -130,6 +133,18 @@ static int gpu_loop26(int dev){
     while(std::fgets(cmd,sizeof(cmd),stdin)){
         std::string line(cmd);while(!line.empty()&&(line.back()=='\n'||line.back()=='\r'))line.pop_back();
         if(line=="STOP")return 0;
+        if(online_ada&&line=="P 0"){
+            if(std::fwrite("ADAPONL1",1,8,stdout)!=8)throw std::runtime_error("online capability handshake write failed");
+            const unsigned fields[]={1,payload_algorithm_version,1600,10240,4096,16,32,7};
+            for(unsigned value:fields)for(unsigned j=0;j<4;++j)
+                if(std::fputc((value>>(8*j))&255,stdout)==EOF)throw std::runtime_error("online capability handshake write failed");
+            continue;
+        }
+        if(online_ada&&line.rfind("D ",0)==0){
+            const auto seq=std::stoul(line.substr(2));
+            if(jobs.erase(seq)!=1)throw std::runtime_error("stale resident sequence missing");
+            std::fputc(0xa7,stdout);continue;
+        }
         if(line.rfind("F ",0)==0){
             unsigned seq=std::stoul(line.substr(2));auto& j=jobs.at(seq);
             if(!j.a||!current_b)throw std::runtime_error("job operands missing");
@@ -145,15 +160,16 @@ static int gpu_loop26(int dev){
                 batch.emplace_back(std::stoul(arg.substr(0,sep)),arg.substr(sep+1));
             }
             std::printf("[GPU_BATCH28] device=%d independent_jobs=%u\n",dev,count);
-            if(mode=="AUTO"){
+            if(mode=="AUTO"||mode=="ADA_ONLINE18_ADMIT"){
                 if(batch.size()!=1)throw std::runtime_error("calibration batch size");
                 auto& item=batch[0];int rc=production_scan21(item.second,false,item.second,dev,mode,&jobs.at(item.first));if(rc)return rc;
                 std::ifstream in(item.second+"/worker-stats.txt");if(!(in>>mode))throw std::runtime_error("worker stats missing");
+                if(online_ada&&mode!="SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR")throw std::runtime_error("online MODE18 admission failed");
             }else{
                 int rc=queue_batch28(batch,jobs,dev,mode);if(rc)return rc;
             }
             for(auto& item:batch)jobs.erase(item.first);
-            std::printf("[GPU_DONE25] %s\n",mode.c_str());continue;
+            std::printf(online_ada?"[ADA_DONE_V1] %s\n":"[GPU_DONE25] %s\n",mode.c_str());continue;
         }
         unsigned m=0,seq=0,cal=0;
         if(std::sscanf(line.c_str(),"Q %u %u %u",&m,&seq,&cal)!=3)throw std::runtime_error("bad GPU27 command");
@@ -196,10 +212,11 @@ static int gpu_loop26(int dev){
 }
 
 extern "C" __declspec(dllexport) unsigned int pm_payload_abi_version(void){return 1u;}
-extern "C" __declspec(dllexport) unsigned int pm_payload_algorithm_version(void){return 60u;}
+extern "C" __declspec(dllexport) unsigned int pm_payload_algorithm_version(void){return payload_algorithm_version;}
 extern "C" __declspec(dllexport) int pm_payload_run(int argc,char** argv){
  std::setvbuf(stdout,nullptr,_IONBF,0);std::setvbuf(stderr,nullptr,_IONBF,0);
  try{
+    if(argc==3&&std::string(argv[1])=="--gpu-loop-online89")return gpu_loop26(std::stoi(argv[2]),true);
     if(argc==3&&std::string(argv[1])=="--gpu-loop26")return gpu_loop26(std::stoi(argv[2]));
     if(argc==3&&std::string(argv[1])=="--noise-loop25")return noise_loop25(std::stoi(argv[2]));
     if(argc==3&&std::string(argv[1])=="--scan-loop25"){

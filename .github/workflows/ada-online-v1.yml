@@ -1,0 +1,221 @@
+name: Pearl Ada FP8 online Windows
+on:
+  push:
+    branches: [ada-online-v1]
+    paths:
+      - 'experiments/v4bridge/ada_online_*'
+      - 'experiments/v4bridge/prepare_ada_online.py'
+      - 'kernels/scan_driver38.cu'
+      - 'kernels/ada_v38_release.cuh'
+      - 'kernels/payload_host.cpp'
+      - '.github/workflows/ada-online-v1.yml'
+  workflow_dispatch:
+concurrency:
+  group: pearl-ada-online-v1-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  payload:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Disable Git line-ending conversion
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Runner toolchain fingerprint
+        id: image
+        shell: pwsh
+        run: |
+          "version=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      - name: Generate canonical device helpers
+        run: python experiments/fp8/gen_scan_common32.py
+      - name: Restore f780 object
+        id: f780
+        uses: actions/cache/restore@v4
+        with:
+          path: build/f780.obj
+          key: prl-f780-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('kernels/f780.cu') }}
+
+      - name: Restore driver38 object
+        id: driver38
+        uses: actions/cache/restore@v4
+        with:
+          path: build/driver38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-driver38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_driver38.cu','kernels/ada_v38_release.cuh','kernels/scan_runtime.cuh','kernels/scan_host_api.cuh') }}
+
+      - name: Restore fallback38 object
+        id: fallback38
+        uses: actions/cache/restore@v4
+        with:
+          path: build/fallback38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-fallback38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_fallback38.cu','kernels/ada_v32_warp.cuh','kernels/scan_abi.cuh') }}
+
+      - name: Restore native38 object
+        id: native38
+        uses: actions/cache/restore@v4
+        with:
+          path: build/native38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-native38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_native38.cu') }}
+
+      - name: Restore dispatch38 object
+        id: dispatch38
+        uses: actions/cache/restore@v4
+        with:
+          path: build/dispatch38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-dispatch38-${{ hashFiles('build/generated/scan_common.cuh','kernels/scan_shared_ops.cuh','kernels/scan_dispatch38.cu','kernels/ada_v38_release.cuh','kernels/scan_runtime.cuh','kernels/scan_host_api.cuh','kernels/scan_abi.cuh') }}
+
+      - uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build f780 if cache miss
+        if: steps.f780.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++20 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o build/f780.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save f780 object
+        if: steps.f780.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/f780.obj
+          key: ${{ steps.f780.outputs.cache-primary-key }}
+
+      - name: Build driver38 if cache miss
+        if: steps.driver38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -c kernels/scan_driver38.cu -o build/driver38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save driver38 object
+        if: steps.driver38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/driver38.obj
+          key: ${{ steps.driver38.outputs.cache-primary-key }}
+
+      - name: Build fallback38 if cache miss
+        if: steps.fallback38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_fallback38.cu -o build/fallback38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save fallback38 object
+        if: steps.fallback38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/fallback38.obj
+          key: ${{ steps.fallback38.outputs.cache-primary-key }}
+
+      - name: Build native38 if cache miss
+        if: steps.native38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_native38.cu -o build/native38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save native38 object
+        if: steps.native38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/native38.obj
+          key: ${{ steps.native38.outputs.cache-primary-key }}
+
+      - name: Build dispatch38 if cache miss
+        if: steps.dispatch38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -c kernels/scan_dispatch38.cu -o build/dispatch38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save dispatch38 object
+        if: steps.dispatch38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/dispatch38.obj
+          key: ${{ steps.dispatch38.outputs.cache-primary-key }}
+
+      - name: Link algorithm payload DLL only
+        shell: pwsh
+        run: |
+          nvcc -shared -cudart static build/driver38.obj build/dispatch38.obj build/fallback38.obj build/native38.obj build/f780.obj -o build/fp8-payload.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exports = dumpbin /nologo /exports build/fp8-payload.dll | Out-String
+          foreach ($symbol in @("pm_payload_abi_version","pm_payload_algorithm_version","pm_payload_run")) {
+            if ($exports -notmatch $symbol) { throw "Missing payload export: $symbol" }
+          }
+          Write-Host "[V60_DLL] export table PASS"
+          python -c 'import ctypes; d=ctypes.CDLL("build/fp8-payload.dll"); assert d.pm_payload_abi_version()==1 and d.pm_payload_algorithm_version()==60; print("[V60_DLL] algorithm=60 uger_cost_audit PASS")'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/checkout@v4
+        with:
+          repository: pearl-research-labs/pearl
+          ref: c205b5e5737f4ba5a82b37464a9b46d1860519a9
+          path: official-v4
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: official-v4/zk-pow -> target
+          key: ada-online-c205b5e-v1
+      - name: Verify mode18 is compiled for SM89
+        shell: pwsh
+        run: |
+          $inv = cuobjdump --dump-resource-usage build/fp8-payload.dll | Out-String
+          if ($LASTEXITCODE -ne 0 -or $inv -notmatch 'sm_89' -or $inv -notmatch 'ada_scan32') { throw "missing SM89 SCAN32 native code" }
+          $inv | Set-Content -Encoding utf8 build/resource-usage.txt
+      - name: Build the ABI1 adapter and pinned V4 Windows miner
+        shell: pwsh
+        run: |
+          cl /nologo /O2 /MT /EHsc /std:c++17 kernels/payload_host.cpp /Fe:build/fp8-engine.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python experiments/v4bridge/prepare_ada_online.py official-v4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location official-v4/zk-pow
+          cargo build --locked --release --example pearl_ada_online
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item official-v4/zk-pow/target/release/examples/pearl_ada_online.exe dist/Pearl-Ada.exe
+          Copy-Item build/fp8-engine.exe,build/fp8-payload.dll dist/
+          ./dist/Pearl-Ada.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./dist/Pearl-Ada.exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./dist/fp8-engine.exe --payload-info
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item experiments/v4bridge/ada_online_README.md dist/README.md
+          $manifest = @{
+            source_commit = $env:GITHUB_SHA
+            verifier_commit = "c205b5e5737f4ba5a82b37464a9b46d1860519a9"
+            default_pool = "prl-test.suprnova.cc:3390"
+            cert = 4
+            payload_abi = 1
+            payload_algorithm = 60
+            resident_pipe = 1
+            production_backend = "MODE18"
+            admission_reference = "MODE4"
+            compute_capability = "8.9"
+            real_pool_validation = "NOT_RUN_IN_CI"
+          } | ConvertTo-Json
+          Set-Content -Path dist/manifest.json -Value $manifest -Encoding utf8
+          $rows = Get-ChildItem dist -File | Sort-Object Name | ForEach-Object {
+            "$( (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower() )  $( $_.Name )"
+          }
+          Set-Content -Path dist/SHA256SUMS.txt -Value $rows -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-Online-V1-Windows
+          path: dist/*
+          retention-days: 3
+          if-no-files-found: error
