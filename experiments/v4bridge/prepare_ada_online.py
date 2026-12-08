@@ -24,3 +24,6 @@ shutil.copyfile(bridge / "ada_online_support.rs", parent / "ada_online_support.r
 dest = root / "zk-pow/examples/pearl_ada_online.rs"
 dest.parent.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(bridge / "ada_online_cli.rs", dest)
+console = dest.parent / "ada_online_console"
+console.mkdir(exist_ok=True)
+shutil.copyfile(bridge / "ada_online_console.rs", console / "mod.rs")

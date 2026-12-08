@@ -110,6 +110,7 @@ fn metadata(v:&[u8],rows:usize)->Result<Vec<[u32;3]>>{
 pub fn prepare(
     header:IncompleteBlockHeader, parent:BlockHeader, bits:u32, path:&Path, admission:bool, cache:&mut Resident,
     mut quant:impl FnMut(usize,&[u8],&OperandNoise,&[[u32;3]],bool)->Result<Vec<u8>>,
+    mut log:impl FnMut(&str),
 )->Result<Work>{
     let started=std::time::Instant::now();
     ensure!(header.prev_block==parent.block_hash(),"parent changed");
@@ -170,7 +171,7 @@ pub fn prepare(
     fs::write(path.join("params.bin"),params)?;
     fs::write(path.join("samples.bin"),req)?;
     cache.device_seed=Some(seed_b);
-    println!("[ADA_PREP] merkle_rng_us={merkle_us} meta_us={metadata_us} quant_cuda_wire_us={gpu_quant_us} total_us={} reused_B={}",started.elapsed().as_micros(),u8::from(reuse));
+    log(&format!("[ADA_PREP] merkle_rng_us={merkle_us} meta_us={metadata_us} quant_cuda_wire_us={gpu_quant_us} total_us={} reused_B={}",started.elapsed().as_micros(),u8::from(reuse)));
     Ok(t)
 }
 impl Work{

@@ -22,6 +22,12 @@ use zk_pow::v4::api::{
     verify::ada_online_support::{self as work,MACS,TILES,K},
 };
 
+#[path="ada_online_console/mod.rs"]
+mod ui;
+macro_rules! trace {
+    ($($arg:tt)*)=>{ui::detail(format_args!($($arg)*))}
+}
+
 const POOL:&str="prl-test.suprnova.cc:3390";
 const MAX_READ:usize=256*1024;
 const MAX_WRITE:usize=2*1024*1024;
@@ -29,9 +35,55 @@ const ACK:Duration=Duration::from_secs(30);
 const IO_DEADLINE:Duration=Duration::from_secs(30);
 
 #[derive(Debug)]
-struct PoolFault(&'static str);
-impl std::fmt::Display for PoolFault{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str(self.0)}}
+struct PoolFault{
+    stage:&'static str,
+    reason:&'static str,
+    elapsed_us:u128,
+    kind:Option<io::ErrorKind>,
+    os_code:Option<i32>,
+}
+impl PoolFault{
+    fn event(stage:&'static str,reason:&'static str,start:Instant)->Self{
+        Self{stage,reason,elapsed_us:start.elapsed().as_micros(),kind:None,os_code:None}
+    }
+    fn io(stage:&'static str,reason:&'static str,start:Instant,e:io::Error)->Self{
+        Self{kind:Some(e.kind()),os_code:e.raw_os_error(),..Self::event(stage,reason,start)}
+    }
+}
+impl std::fmt::Display for PoolFault{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
+        write!(f,"stage={} reason={} elapsed_us={} io_kind={:?} os_code={:?}",
+            self.stage,self.reason,self.elapsed_us,self.kind,self.os_code)
+    }
+}
 impl std::error::Error for PoolFault{}
+
+// Absent and JSON-null method are both response frames. Notifications never
+// become acknowledgements even if a pool sends an unexpected numeric id.
+fn matches_reply(v:&Value,id:u64)->bool{
+    v["id"].as_u64()==Some(id)&&matches!(v.get("method"),None|Some(Value::Null))
+}
+
+#[cfg(test)]
+mod wire_reply_tests{
+    use super::*;
+    #[test]
+    fn distinguishes_replies_from_notifications(){
+        for (raw,want) in [
+            (r#"{"id":1,"result":true,"error":null}"#, true),
+            (r#"{"id":1,"method":null,"result":true,"error":null}"#, true),
+            (r#"{"id":1,"method":null,"result":false,"error":{"code":21}}"#, true),
+            (r#"{"id":2,"method":null,"result":true}"#, false),
+            (r#"{"id":"1","result":true}"#, false),
+            (r#"{"id":1,"method":"mining.notify","params":{}}"#, false),
+            (r#"{"id":1,"method":false,"result":true}"#, false),
+            (r#"{"method":null,"result":true}"#, false),
+        ]{
+            let parsed:Value=serde_json::from_str(raw).unwrap();
+            assert_eq!(matches_reply(&parsed,1),want);
+        }
+    }
+}
 
 #[derive(Clone)]
 struct Job{ id:String, header:IncompleteBlockHeader, parent:BlockHeader, bits:u32 }
@@ -93,24 +145,64 @@ fn explicit_difficulty(v:&Value)->Option<u32>{
     // Never guess a float/human difficulty or interpret a generic integer field.
     v.as_array().filter(|a|a.len()==1).and_then(|a|compact(&a[0]))
 }
-struct Wire{ socket:TcpStream, rx:Vec<u8>, next_id:u64, epoch:u64, current:Option<Job> }
+struct Wire{ socket:TcpStream, rx:Vec<u8>, next_id:u64, epoch:u64, last_valid_epoch:Option<u64>, current:Option<Job> }
 impl Wire{
     fn open(pool:&str)->Result<Self>{
+        ui::phase(ui::Phase::Connecting);
+        trace!("[ADA_NET] stage=dns status=begin");
+        let dns=Instant::now();
+        let addrs:Vec<_>=pool.to_socket_addrs().map_err(|e|PoolFault::io("dns","resolution_failed",dns,e))?.collect();
+        let n4=addrs.iter().filter(|a|a.is_ipv4()).count();
+        trace!("[ADA_NET] stage=dns status=ok elapsed_us={} ipv4={} ipv6={} attempt_limit=8",dns.elapsed().as_micros(),n4,addrs.len()-n4);
+        let started=Instant::now();
+        let mut last=None;
         let mut stream=None;
-        for addr in pool.to_socket_addrs().map_err(|_|PoolFault("pool DNS failed"))?.take(8){
-            if let Ok(s)=TcpStream::connect_timeout(&addr,Duration::from_secs(5)){stream=Some(s);break;}
+        // Preserve the resolver's mixed IPv4/IPv6 order and the original bound.
+        for (index,addr) in addrs.into_iter().take(8).enumerate(){
+            ensure!(!ui::stopping(),"shutdown requested");
+            let family=if addr.is_ipv4(){"ipv4"}else{"ipv6"};
+            let attempt=index+1;
+            trace!("[ADA_NET] stage=tcp status=begin family={family} attempt={attempt}");
+            let t=Instant::now();
+            match TcpStream::connect_timeout(&addr,Duration::from_secs(5)){
+                Ok(s)=>{
+                    trace!("[ADA_NET] stage=tcp status=ok family={family} attempt={attempt} elapsed_us={}",t.elapsed().as_micros());
+                    stream=Some(s);break;
+                }
+                Err(e)=>{
+                    let fault=PoolFault::io("tcp","connect_failed",t,e);
+                    trace!("[ADA_NET] status=error family={family} attempt={attempt} {fault}");
+                    last=Some(fault);
+                }
+            }
         }
-        let socket=stream.ok_or(PoolFault("could not connect to the chosen testnet pool"))?;
-        socket.set_nodelay(true)?;
-        socket.set_read_timeout(Some(Duration::from_millis(10)))?;
-        socket.set_write_timeout(Some(Duration::from_secs(5)))?;
-        Ok(Self{socket,rx:Vec::new(),next_id:0,epoch:0,current:None})
+        let socket=stream.ok_or_else(||last.unwrap_or_else(||PoolFault::event("tcp","no_addresses",started)))?;
+        let t=Instant::now();
+        let setup=(||->io::Result<()>{
+            socket.set_nodelay(true)?;
+            socket.set_read_timeout(Some(Duration::from_millis(10)))?;
+            socket.set_write_timeout(Some(Duration::from_secs(5)))?;
+            Ok(())
+        })();
+        if let Err(e)=setup{
+            let fault=PoolFault::io("tcp_options","socket_setup_failed",t,e);
+            // Same fatal outcome as V1 rather than introducing retries here.
+            trace!("[ADA_NET] status=error {fault}");
+            bail!("{fault}");
+        }
+        Ok(Self{socket,rx:Vec::new(),next_id:0,epoch:0,last_valid_epoch:None,current:None})
     }
     fn send(&mut self,method:&str,params:Value)->Result<u64>{
         self.next_id=self.next_id.checked_add(1).context("request id overflow")?;
         let mut out=serde_json::to_vec(&json!({"id":self.next_id,"method":method,"params":params}))?;
         ensure!(out.len()<MAX_WRITE,"outgoing frame exceeds limit");
-        out.push(b'\n');self.socket.write_all(&out).map_err(|_|PoolFault("pool write failed"))?;
+        out.push(b'\n');
+        let auth=method=="mining.authorize";
+        let stage=if auth{"authorize_write"}else{"submit_write"};
+        if auth{trace!("[ADA_NET] stage=authorize_write status=begin");}
+        let t=Instant::now();
+        self.socket.write_all(&out).map_err(|e|PoolFault::io(stage,"socket_write_failed",t,e))?;
+        if auth{trace!("[ADA_NET] stage=authorize_write status=ok elapsed_us={}",t.elapsed().as_micros());}
         Ok(self.next_id)
     }
     fn pop(&mut self)->Result<Option<Value>>{
@@ -123,22 +215,23 @@ impl Wire{
         }
         ensure!(self.rx.len()<=MAX_READ,"oversize partial pool frame"); Ok(None)
     }
-    fn read(&mut self)->Result<Option<Value>>{
+    fn read(&mut self,stage:&'static str,started:Instant)->Result<Option<Value>>{
         if let Some(v)=self.pop()?{return Ok(Some(v));}
         let mut b=[0u8;8192];
         match self.socket.read(&mut b){
-            Ok(0)=>return Err(PoolFault("pool disconnected").into()),
+            Ok(0)=>Err(PoolFault::event(stage,"remote_eof",started).into()),
             Ok(n)=>{self.rx.extend_from_slice(&b[..n]);self.pop()},
             Err(e) if matches!(e.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::TimedOut)=>Ok(None),
-            Err(_)=>Err(PoolFault("pool read failed").into())
+            Err(e)=>Err(PoolFault::io(stage,"socket_read_failed",started,e).into())
         }
     }
     fn advance(&mut self,reason:&str)->Result<()>{
         self.epoch=self.epoch.checked_add(1).context("epoch overflow")?;
         if let Some(j)=&self.current{
+            self.last_valid_epoch=Some(self.epoch);
             // Never print the raw job ID, which is an untrusted server string.
-            println!("[ADA_JOB] epoch={} cert=4 share_nbits={:08x} reason={reason}",self.epoch,j.bits);
-        }else{println!("[ADA_JOB_WAIT] epoch={} reason={reason}",self.epoch);}
+            trace!("[ADA_JOB] epoch={} cert=4 share_nbits={:08x} reason={reason}",self.epoch,j.bits);
+        }else{trace!("[ADA_JOB_WAIT] epoch={} reason={reason}",self.epoch);}
         Ok(())
     }
     fn notice(&mut self,v:&Value)->Result<()>{
@@ -150,7 +243,7 @@ impl Wire{
                             self.current=Some(j);self.advance("notify")?;
                         }
                     }
-                    Err(e)=>{self.current=None;self.advance("invalid_notify")?;eprintln!("[ADA_NOTIFY_REJECT] {e}");}
+                    Err(e)=>{self.current=None;self.advance("invalid_notify")?;trace!("[ADA_NOTIFY_REJECT] {e}");}
                 }
             }
             Some("mining.set_difficulty"|"mining.set_target")=>{
@@ -161,34 +254,41 @@ impl Wire{
                     (None,_)=>{self.current=None;self.advance("unknown_target_wait_notify")?;}
                 }
             }
-            Some("client.reconnect"|"mining.reconnect")=>return Err(PoolFault("pool requested reconnect; reconnect only to configured endpoint").into()),
+            Some("client.reconnect"|"mining.reconnect")=>return Err(PoolFault::event("notify","pool_requested_reconnect",Instant::now()).into()),
             _=>{}
         }
         Ok(())
     }
-    fn ack(&mut self,id:u64)->Result<Value>{
+    fn ack(&mut self,id:u64,stage:&'static str)->Result<Value>{
         let t=Instant::now();
+        let auth=stage=="authorize_read";
+        if auth{trace!("[ADA_NET] stage=authorize_read status=begin deadline_ms={}",ACK.as_millis());}
         while t.elapsed()<ACK{
-            if let Some(v)=self.read()?{
-                if v["id"].as_u64()==Some(id)&&v.get("method").is_none(){return Ok(v);}
+            ensure!(!ui::stopping(),"shutdown requested");
+            if let Some(v)=self.read(stage,t)?{
+                if matches_reply(&v,id){
+                    if auth{trace!("[ADA_NET] stage=authorize_read status=received elapsed_us={}",t.elapsed().as_micros());}
+                    return Ok(v);
+                }
                 self.notice(&v)?;
             }
         }
-        Err(PoolFault("pool acknowledgement timeout (not counted as a rejection)").into())
+        Err(PoolFault::event(stage,"ack_deadline",t).into())
     }
     fn ready(&mut self)->Result<bool>{
         // Full nonblocking drain, including buffered messages. If flooded or
         // a frame is still incomplete, do not issue work or a stale share.
         self.socket.set_nonblocking(true)?;
+        let t=Instant::now();
         let r=(||{
             for _ in 0..128{
                 if let Some(v)=self.pop()?{self.notice(&v)?; continue;}
                 let mut b=[0u8;8192];
                 match self.socket.read(&mut b){
-                    Ok(0)=>return Err(PoolFault("pool disconnected").into()),
+                    Ok(0)=>return Err(PoolFault::event("job_poll","remote_eof",t).into()),
                     Ok(n)=>self.rx.extend_from_slice(&b[..n]),
                     Err(e) if e.kind()==io::ErrorKind::WouldBlock=>return Ok(self.rx.is_empty()),
-                    Err(_)=>return Err(PoolFault("pool read readiness failed").into()),
+                    Err(e)=>return Err(PoolFault::io("job_poll","socket_read_failed",t,e).into()),
                 }
             }
             Ok(false)
@@ -206,7 +306,7 @@ fn settings()->Result<Option<Settings>>{
         worker:"Ada-FP8".into(),password:std::env::var("PEARL_POOL_PASS").unwrap_or_else(|_|"x".into()),gpu:0,seconds:0};
     while let Some(k)=args.next(){
         if k=="--help"||k=="-h"{println!("{HELP}");return Ok(None);}
-        if k=="--version"{println!("Pearl-Ada-Online 1 (CUDA SM89, payload ABI 1 / pipe v1, cert=4)");return Ok(None);}
+        if k=="--version"{println!("Pearl-Ada-Online 1.1.0 (CUDA SM89, payload ABI 1 / pipe v1, cert=4)");return Ok(None);}
         let v=args.next().context("option value missing")?;
         match k.as_str(){
             "--wallet"=>s.wallet=v,"--worker"=>s.worker=v,"--pool"=>s.pool=v,
@@ -238,25 +338,47 @@ impl Scratch{
     }
 }
 impl Drop for Scratch{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
-struct Gpu{ child:Arc<Mutex<Child>>, input:ChildStdin, output:BufReader<ChildStdout>, backend:Option<String> }
+struct Gpu{ child:Arc<Mutex<Child>>, input:ChildStdin, output:BufReader<ChildStdout>, backend:Option<String>, stderr_join:Option<thread::JoinHandle<()>> }
 impl Gpu{
     fn start(exe:&Path,idx:u32)->Result<Self>{
         let mut child=Command::new(exe).arg("--gpu-loop-online89").arg(idx.to_string())
             .env_remove("PEARL_WALLET").env_remove("PEARL_POOL_PASS")
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
             .context("could not start packaged CUDA host adapter")?;
         let input=child.stdin.take().context("missing CUDA stdin")?;
         let output=BufReader::new(child.stdout.take().context("missing CUDA stdout")?);
-        Ok(Self{child:Arc::new(Mutex::new(child)),input,output,backend:None})
+        let stderr=child.stderr.take().context("missing CUDA stderr")?;
+        let stderr_join=thread::spawn(move||{
+            let mut r=BufReader::new(stderr);
+            let mut row=Vec::new();
+            loop{
+                row.clear();
+                match r.read_until(b'\n',&mut row){
+                    Ok(0)=>break,
+                    Ok(_)=>trace!("{}",String::from_utf8_lossy(&row).trim_end_matches(['\n','\r'])),
+                    Err(e)=>{trace!("[ADA_CUDA_LOG_ERROR] kind={:?} os_code={:?}",e.kind(),e.raw_os_error());break;}
+                }
+            }
+        });
+        Ok(Self{child:Arc::new(Mutex::new(child)),input,output,backend:None,stderr_join:Some(stderr_join)})
     }
     fn io<T>(&mut self, f:impl FnOnce(&mut ChildStdin,&mut BufReader<ChildStdout>)->Result<T>)->Result<T>{
         let child=self.child.clone();
         let (tx,rx)=mpsc::sync_channel(1);
         thread::scope(|s|{
             s.spawn(move||{
-                if matches!(rx.recv_timeout(IO_DEADLINE),Err(mpsc::RecvTimeoutError::Timeout)){
-                    eprintln!("[ADA_CUDA_TIMEOUT] terminating only this miner CUDA subprocess");
-                    if let Ok(mut child)=child.lock(){let _=child.kill();}
+                let deadline=Instant::now()+IO_DEADLINE;
+                loop{
+                    let left=deadline.saturating_duration_since(Instant::now());
+                    if ui::stopping()||left.is_zero(){
+                        trace!("[ADA_CUDA_CHILD_STOP] reason={} target=miner_only",if ui::stopping(){"user_cancel"}else{"io_timeout"});
+                        if let Ok(mut child)=child.lock(){let _=child.kill();}
+                        break;
+                    }
+                    match rx.recv_timeout(left.min(Duration::from_millis(100))){
+                        Ok(())|Err(mpsc::RecvTimeoutError::Disconnected)=>break,
+                        Err(mpsc::RecvTimeoutError::Timeout)=>{}
+                    }
                 }
             });
             let r=f(&mut self.input,&mut self.output);
@@ -272,7 +394,7 @@ impl Gpu{
             let field=|i:usize|u32::from_le_bytes(receipt[8+4*i..12+4*i].try_into().expect("fixed handshake width"));
             ensure!(field(0)==1&&field(1)>0&&[field(2),field(3),field(4),field(5),field(6)]==[1600,10240,4096,16,32]&&field(7)&7==7,
                 "incompatible CUDA production payload: pipe/geometry/admission capabilities");
-            println!("[ADA_PAYLOAD] c_abi=1 pipe={} algorithm={} sm=89 geometry=1600x10240x4096 tile=16x32 gates=0x{:x}",field(0),field(1),field(7));
+            trace!("[ADA_PAYLOAD] c_abi=1 pipe={} algorithm={} sm=89 geometry=1600x10240x4096 tile=16x32 gates=0x{:x}",field(0),field(1),field(7));
             Ok(())
         })
     }
@@ -303,6 +425,7 @@ impl Gpu{
             for _ in 0..128{
                 let mut line=String::new();
                 ensure!((&mut *r).take(8193).read_line(&mut line)?>0&&line.len()<=8192&&line.ends_with('\n'),"CUDA worker ended or returned an invalid receipt");
+                trace!("{}",line.trim_end_matches(['\n','\r']));
                 if line.starts_with("[ADA_CUDA_ADMISSION] "){
                     let fields:Vec<_>=line.split_whitespace().collect();
                     admitted=fields.last()==Some(&"PASS")&&fields.contains(&"all_tiles=32000")&&fields.contains(&"official_samples=16")&&fields.contains(&"exact_hit_sets=1")&&fields.contains(&"digest_disabled_hits=1");
@@ -312,24 +435,30 @@ impl Gpu{
                         "invalid CUDA production backend receipt or missing real-job gate");
                     return Ok(mode.to_owned());
                 }
-                // Filter file paths and all unknown stdout instead of copying them to logs.
-                if ["[SCAN_GATE] ","[SCAN_RESOURCE24] ","[ADA_CUDA_ADMISSION] ","[SCAN_QUEUE28] "].iter().any(|tag|line.starts_with(tag)){
-                    print!("{line}");
-                }
+
             }
             bail!("CUDA worker produced no bounded completion receipt")
         })?;
-        if admission{println!("[ADA_BACKEND] name={mode}");self.backend=Some(mode);}
+        if admission{trace!("[ADA_BACKEND] name={mode}");self.backend=Some(mode);}
         else{ensure!(self.backend.as_ref()==Some(&mode),"active CUDA backend changed after admission");}
         Ok(())
     }
 }
-impl Drop for Gpu{fn drop(&mut self){if let Ok(mut c)=self.child.lock(){let _=c.kill();let _=c.wait();}}}
+impl Drop for Gpu{
+    fn drop(&mut self){
+        if let Ok(mut c)=self.child.lock(){let _=c.kill();let _=c.wait();}
+        if let Some(reader)=self.stderr_join.take(){let _=reader.join();}
+    }
+}
 #[derive(Default)]
-struct Stats{work:u64,stale_jobs:u64,hits:u64,policy:u64,verified:u64,stale_shares:u64,limited:u64,sent:u64,accepted:u64,rejected:u64,unknown:u64}
+struct Stats{work:u64,stale_jobs:u64,hits:u64,policy:u64,verified:u64,stale_shares:u64,limited:u64,sent:u64,accepted:u64,rejected:u64,unknown:u64,last_valid_epoch:Option<u64>}
 impl Stats{
-    fn log(&self,secs:f64,epoch:u64){
-        println!("[ADA_LIVE] epoch={epoch} wall_s={secs:.3} online_TMAC_s={:.6} valid_groups={} stale_groups={} digest_hits={} policy_skips={} locally_verified={} stale_shares={} rate_limited={} submitted={} accepted={} rejected={} unknown={}",self.work as f64*MACS as f64/1e12/secs.max(0.001),self.work,self.stale_jobs,self.hits,self.policy,self.verified,self.stale_shares,self.limited,self.sent,self.accepted,self.rejected,self.unknown);
+    fn update_console(&self){ui::counters(self.work,self.accepted,self.rejected);}
+    fn log(&self,secs:f64,current_epoch:Option<u64>){
+        let last=current_epoch.or(self.last_valid_epoch);
+        let epoch=last.unwrap_or(0);
+        let job_seen=u8::from(last.is_some());
+        trace!("[ADA_LIVE] epoch={epoch} job_seen={job_seen} wall_s={secs:.3} online_TMAC_s={:.6} valid_groups={} stale_groups={} digest_hits={} policy_skips={} locally_verified={} stale_shares={} rate_limited={} submitted={} accepted={} rejected={} unknown={}",self.work as f64*MACS as f64/1e12/secs.max(0.001),self.work,self.stale_jobs,self.hits,self.policy,self.verified,self.stale_shares,self.limited,self.sent,self.accepted,self.rejected,self.unknown);
     }
 }
 fn code(r:&Value)->Option<i64>{r["error"]["code"].as_i64().or_else(||r["error"].get(0)?.as_i64())}
@@ -345,41 +474,45 @@ fn hit_file(path:&Path,idx:u32)->Result<Vec<u8>>{
     Ok(r)
 }
 fn session(s:&Settings,engine:&Path,start:Instant,session_id:u64,stats:&mut Stats)->Result<()>{
+        ui::phase(ui::Phase::Starting);
         let mut gpu=Gpu::start(engine,s.gpu)?;
         gpu.handshake()?; // Require actual SM89 and the exact pipe contract before any login.
         let mut wire=Wire::open(&s.pool)?;
         wire.epoch=session_id.checked_mul(1u64<<32).context("session epoch overflow")?;
+        let result=(||->Result<()>{
         let rid=wire.send("mining.authorize",json!({"wallet":s.wallet,"worker":s.worker,"pass":s.password,"agent":"Pearl-Ada-Online/1","encoding":["plain"]}))?;
-        let ack=wire.ack(rid)?;
+        let ack=wire.ack(rid,"authorize_read")?;
         ensure!(ack["result"]==true&&ack["error"].is_null(),"pool authorization rejected; code={:?}",code(&ack));
         ensure!(ack["encoding"].is_null()||ack["encoding"]=="plain","pool chose unsupported proof encoding");
-        println!("[ADA_POOL_READY] cert=4 encoding=plain network=testnet peer={}",s.pool);
+        trace!("[ADA_POOL_READY] cert=4 encoding=plain network=testnet");
+        ui::phase(ui::Phase::Waiting);
         let mut cache=work::Resident::default();
         let mut sequence=0u32;
         let mut admitted=false;
         let mut next_send=None;
         let mut last_job=Instant::now();
         let mut last_log=Instant::now();
-        while s.seconds==0||start.elapsed()<Duration::from_secs(s.seconds){
+        while !ui::stopping()&&(s.seconds==0||start.elapsed()<Duration::from_secs(s.seconds)){
             if !wire.ready()?||wire.current.is_none(){
-                if let Some(v)=wire.read()?{wire.notice(&v)?;}
+                if let Some(v)=wire.read("job_read",last_job)?{wire.notice(&v)?;}
                 ensure!(last_job.elapsed()<Duration::from_secs(90),"no valid V4 work available");
                 continue;
             }
             let job=wire.current.clone().context("missing authorized V4 job")?;
             let epoch=wire.epoch;
+            ui::phase(if admitted{ui::Phase::Mining}else{ui::Phase::Qualifying});
             last_job=Instant::now();
             sequence=sequence.checked_add(1).context("worker sequence overflow")?;
             let dir=Scratch::create()?;
             let t=Instant::now();
             let committed=work::prepare(job.header,job.parent,job.bits,&dir.0,!admitted,&mut cache,
-                |m,raw,no,meta,cal|gpu.quant(sequence,m,raw,no,meta,cal))?;
+                |m,raw,no,meta,cal|gpu.quant(sequence,m,raw,no,meta,cal),|message|trace!("{message}"))?;
             let prepare_us=t.elapsed().as_micros();
             gpu.stage('F',sequence)?;
             if !wire.ready()?||wire.epoch!=epoch{
                 gpu.stage('D',sequence)?;
                 stats.stale_jobs+=1;
-                println!("[ADA_STALE] epoch={epoch} stage=post_prepare credited=0");
+                trace!("[ADA_STALE] epoch={epoch} stage=post_prepare credited=0");
                 continue;
             }
             let t=Instant::now();
@@ -387,7 +520,8 @@ fn session(s:&Settings,engine:&Path,start:Instant,session_id:u64,stats:&mut Stat
             let gpu_batch_us=t.elapsed().as_micros();
             if !admitted{
                 admitted=true;
-                println!("[ADA_ADMISSION] epoch={epoch} gpu_all_tiles={TILES} official_samples=16 credit=0 PASS");
+                ui::phase(ui::Phase::Mining);
+                trace!("[ADA_ADMISSION] epoch={epoch} gpu_all_tiles={TILES} official_samples=16 credit=0 PASS");
                 continue;
             }
             let t=Instant::now();
@@ -398,12 +532,13 @@ fn session(s:&Settings,engine:&Path,start:Instant,session_id:u64,stats:&mut Stat
             stats.hits+=count as u64;
             if !wire.ready()?||wire.epoch!=epoch{
                 stats.stale_jobs+=1;stats.stale_shares+=count as u64;
-                println!("[ADA_STALE] epoch={epoch} stage=post_scan hits={count} credited=0");
+                trace!("[ADA_STALE] epoch={epoch} stage=post_scan hits={count} credited=0");
                 continue;
             }
             let mut verify_shares_us=0u128;
             let mut submit_us=0u128;
             for rec in hits.chunks_exact(36){
+                if ui::stopping(){break;}
                 if !wire.ready()?||wire.epoch!=epoch{stats.stale_shares+=1;continue;}
                 let id=u32::from_le_bytes(rec[..4].try_into()?) as usize;
                 let t=Instant::now();
@@ -418,26 +553,30 @@ fn session(s:&Settings,engine:&Path,start:Instant,session_id:u64,stats:&mut Stat
                 let rid=match wire.send("mining.submit",params){Ok(id)=>id,Err(e)=>{stats.unknown+=1;return Err(e);}};
                 next_send=Some(Instant::now()+Duration::from_secs(2));
                 stats.sent+=1;
-                let reply=match wire.ack(rid){Ok(x)=>x,Err(e)=>{stats.unknown+=1;return Err(e);}};
+                let reply=match wire.ack(rid,"submit_read"){Ok(x)=>x,Err(e)=>{stats.unknown+=1;return Err(e);}};
                 submit_us+=t.elapsed().as_micros();
                 if reply["result"]==true&&reply["error"].is_null(){
-                    stats.accepted+=1;println!("[ADA_SHARE] epoch={epoch} result=accepted");
+                    stats.accepted+=1;stats.update_console();trace!("[ADA_SHARE] epoch={epoch} result=accepted");
                 }else{
-                    stats.rejected+=1;let c=code(&reply);
-                    println!("[ADA_SHARE] epoch={epoch} result=rejected code={c:?}");
+                    stats.rejected+=1;stats.update_console();let c=code(&reply);
+                    trace!("[ADA_SHARE] epoch={epoch} result=rejected code={c:?}");
                     ensure!(c==Some(21),"locally verified share rejected by pool (non-stale code)");
                 }
             }
+            if ui::stopping(){break;}
             if !wire.ready()?||wire.epoch!=epoch{
                 stats.stale_jobs+=1;
-                println!("[ADA_STALE] epoch={epoch} stage=post_verification credited=0");
+                trace!("[ADA_STALE] epoch={epoch} stage=post_verification credited=0");
                 continue;
             }
-            stats.work+=1;
-            println!("[ADA_GROUP] epoch={epoch} seq={sequence} macs={MACS} hits={count} prepare_us={prepare_us} gpu_batch_us={gpu_batch_us} verify_samples_us={verify_samples_us} verify_shares_us={verify_shares_us} submit_us={submit_us}");
-            if last_log.elapsed()>=Duration::from_secs(5){stats.log(start.elapsed().as_secs_f64(),wire.epoch);last_log=Instant::now();}
+            stats.work+=1;stats.update_console();
+            trace!("[ADA_GROUP] epoch={epoch} seq={sequence} macs={MACS} hits={count} prepare_us={prepare_us} gpu_batch_us={gpu_batch_us} verify_samples_us={verify_samples_us} verify_shares_us={verify_shares_us} submit_us={submit_us}");
+            if last_log.elapsed()>=Duration::from_secs(5){stats.log(start.elapsed().as_secs_f64(),wire.last_valid_epoch);last_log=Instant::now();}
         }
-        stats.log(start.elapsed().as_secs_f64(),wire.epoch);Ok(())
+        stats.log(start.elapsed().as_secs_f64(),wire.last_valid_epoch);Ok(())
+        })();
+        stats.last_valid_epoch=wire.last_valid_epoch.or(stats.last_valid_epoch);
+        result
 }
 fn run(s:Settings,engine:PathBuf)->Result<()>{
     let start=Instant::now();
@@ -446,34 +585,50 @@ fn run(s:Settings,engine:PathBuf)->Result<()>{
     let mut session_id=0u64;
     let mut delay=1;
     loop{
+        if ui::stopping(){return Ok(());}
         let previous=stats.work;
         match session(&s,&engine,start,session_id,&mut stats){
             Ok(())=>return Ok(()),
             Err(e) if e.is::<PoolFault>()=>{
+                if ui::stopping(){return Ok(());}
+                ui::phase(ui::Phase::Reconnecting);
+                trace!("[ADA_NET] status=retry session={session_id} {e}");
                 if stats.work>previous{delay=1;}
                 let Some(next_id)=session_id.checked_add(1) else{bail!("session number overflow")};
                 ensure!(next_id<=u32::MAX as u64,"session number overflow");
                 session_id=next_id;
-                stats.log(start.elapsed().as_secs_f64(),session_id<<32);
+                stats.log(start.elapsed().as_secs_f64(),None);
                 let mut pause=Duration::from_secs(delay);
                 if let Some(d)=deadline{
                     pause=pause.min(d.saturating_duration_since(Instant::now()));
                     if pause.is_zero(){return Ok(());}
                 }
-                println!("[ADA_RECONNECT] session={session_id} delay_s={} unacknowledged_proofs_not_replayed=1",pause.as_secs());
-                thread::sleep(pause);
+                trace!("[ADA_RECONNECT] session={session_id} delay_s={} unacknowledged_proofs_not_replayed=1",pause.as_secs());
+                ui::sleep_cancelable(pause);
                 if deadline.is_some_and(|d|Instant::now()>=d){return Ok(());}
                 delay=(delay*2).min(15);
             }
-            Err(e)=>{stats.log(start.elapsed().as_secs_f64(),session_id<<32);return Err(e);}
+            Err(e)=>{stats.log(start.elapsed().as_secs_f64(),None);return Err(e);}
         }
     }
 }
-fn main()->Result<()>{
-    let Some(s)=settings()? else{return Ok(());};
+fn real_main()->Result<bool>{
+    let Some(s)=settings()? else{return Ok(true);};
     ensure!(cfg!(target_os="windows"),"online release requires Windows x64 mode");
     let parent=std::env::current_exe()?.parent().context("standalone miner must have a home directory")?.to_path_buf();
     let exe=parent.join(OsString::from("fp8-engine.exe"));
     ensure!(exe.is_file()&&parent.join("fp8-payload.dll").is_file(),"extract all three binaries together");
-    run(s,exe)
+    let ui=ui::Console::open(s.gpu,&s.wallet,&s.password,MACS).context("cannot open diagnostic log")?;
+    let result=run(s,exe);
+    let ok=result.is_ok()||ui::stopping();
+    if let Err(e)=result{trace!("[ADA_SESSION_END] user_cancelled={} detail={e:#}",u8::from(ui::stopping()));}
+    ui.finish(ok,MACS);
+    Ok(ok)
+}
+fn main()->std::process::ExitCode{
+    match real_main(){
+        Ok(true)=>std::process::ExitCode::SUCCESS,
+        Ok(false)=>std::process::ExitCode::FAILURE,
+        Err(e)=>{eprintln!("Could not start: {e}");std::process::ExitCode::FAILURE}
+    }
 }

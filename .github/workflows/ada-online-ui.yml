@@ -1,0 +1,100 @@
+name: Pearl Ada Online 1.1 console-only Windows
+on:
+  push:
+    branches: [ada-online-v1-ui]
+    paths:
+      - 'experiments/v4bridge/ada_online_*'
+      - 'experiments/v4bridge/prepare_ada_online.py'
+      - '.github/workflows/ada-online-ui.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: pearl-ada-online-ui-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  host-only:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Preserve pinned LF source bytes
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Pearl-Ada-Online-V1-Windows
+          path: original-v1
+          run-id: '48043901126'
+          github-token: ${{ github.token }}
+      - name: Prove V1 CUDA and adapter bytes
+        shell: pwsh
+        run: |
+          $original = Get-Content -Raw original-v1/manifest.json | ConvertFrom-Json
+          if ($original.source_commit -ne '05b3668d20fce61922f3c7459d5052fa05a13a76') { throw 'Wrong production artifact base' }
+          $hashes = @{
+            'fp8-engine.exe' = '475981e2931aca9d521fae7a2dd0d56870b0240ff6b78a30491af59fc0f00fdb'
+            'fp8-payload.dll' = '3e769f6ebe71ebce2c025adeea03e4fa47c4c586d073580ab626ca3d1ed803d1'
+          }
+          foreach ($entry in $hashes.GetEnumerator()) {
+            $path = Join-Path original-v1 $entry.Key
+            $hash = (Get-FileHash -Algorithm SHA256 $path).Hash.ToLower()
+            if ($hash -ne $entry.Value) { throw "V1 binary identity mismatch: $($entry.Key)" }
+          }
+      - uses: actions/checkout@v4
+        with:
+          repository: pearl-research-labs/pearl
+          ref: c205b5e5737f4ba5a82b37464a9b46d1860519a9
+          path: official-v4
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: official-v4/zk-pow -> target
+          key: ada-online-c205b5e-v1
+      - name: Test console/reply formatting and build only the Rust EXE
+        shell: pwsh
+        run: |
+          python experiments/v4bridge/prepare_ada_online.py official-v4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location official-v4/zk-pow
+          cargo test --locked --release --example pearl_ada_online
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release --example pearl_ada_online
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item official-v4/zk-pow/target/release/examples/pearl_ada_online.exe dist/Pearl-Ada.exe
+          Copy-Item original-v1/fp8-engine.exe,original-v1/fp8-payload.dll dist/
+          Copy-Item experiments/v4bridge/ada_online_README.md dist/README.md
+          ./dist/Pearl-Ada.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./dist/fp8-engine.exe --payload-info
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $manifest = @{
+            source_commit = $env:GITHUB_SHA
+            verifier_commit = "c205b5e5737f4ba5a82b37464a9b46d1860519a9"
+            unchanged_binary_source_commit = "05b3668d20fce61922f3c7459d5052fa05a13a76"
+            unchanged_binary_artifact_id = 16160951112
+            unchanged_engine_sha256 = "475981e2931aca9d521fae7a2dd0d56870b0240ff6b78a30491af59fc0f00fdb"
+            unchanged_payload_sha256 = "3e769f6ebe71ebce2c025adeea03e4fa47c4c586d073580ab626ca3d1ed803d1"
+            release_scope = "Rust console/logging only; no CUDA build or pool contact in CI"
+            payload_abi = 1
+            resident_pipe = 1
+            payload_algorithm = 60
+            cert = 4
+            real_pool_validation = "NOT_RUN_IN_CI"
+          } | ConvertTo-Json
+          Set-Content -Path dist/manifest.json -Value $manifest -Encoding utf8
+          $rows = Get-ChildItem dist -File | Sort-Object Name | ForEach-Object {
+            "$( (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower() )  $( $_.Name )"
+          }
+          Set-Content -Path dist/SHA256SUMS.txt -Value $rows -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-Online-V1.1-Windows
+          path: dist/*
+          retention-days: 3
+          if-no-files-found: error
