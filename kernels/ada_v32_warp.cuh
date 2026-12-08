@@ -87,8 +87,9 @@ HD inline int anchor_pair58(uint32_t& top,uint32_t hi,uint32_t lo){
     top=take_lo?low_choice:high_choice;
     return (int(take_hi)<<1)|int(take_lo);
 }
-template<bool DIAG,int DIAG_STAGE=-1,bool ONEHIT=false,bool PAIRMAX=false> HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
- const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,uint32_t* diag){
+#include "ada_v62_mod33.cuh"
+template<bool DIAG,int DIAG_STAGE=-1,bool ONEHIT=false,bool PAIRMAX=false,bool SPLIT33=false> HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
+ const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,uint32_t* diag,int32_t split_low=0,int32_t split_high=0){
     uint32_t plane_start=0,stage_start=0,mask_start=0,finalize_start=0;
     if constexpr(DIAG&&DIAG_STAGE<0)plane_start=replay46_clock();
     if constexpr(DIAG&&DIAG_STAGE==0)stage_start=replay46_clock();
@@ -170,6 +171,12 @@ template<bool DIAG,int DIAG_STAGE=-1,bool ONEHIT=false,bool PAIRMAX=false> HD in
     if constexpr(DIAG&&DIAG_STAGE==2)diag[1]+=replay46_clock()-stage_start;
     if constexpr(DIAG&&DIAG_STAGE==3)stage_start=replay46_clock();
     if constexpr(DIAG&&DIAG_STAGE<0)finalize_start=replay46_clock();
+    if constexpr(SPLIT33){
+        static_assert(!DIAG,"V62 accumulator does not go through the old raw diagnostics");
+        const int d=anchor-ct.exp;
+        const uint32_t cmag=(!ct.sig||d>=32)?0u:(ct.sig<<2)>>d;
+        return v62_finish_split33(split_low,split_high,res,anchor,cmag,ct.neg);
+    }
     int64_t sum;
     if(sh>0){
 #ifdef __CUDA_ARCH__
@@ -350,11 +357,13 @@ template<> struct SharedMeta32<true>{ExpPlanes p;};
 // CONFIG bits isolate V47 resource changes without changing the arithmetic mode:
 // bit 0 = compact shared metadata; bit 1 = retain raw bytes in shared memory;
 // bit 2 = stage the LUT in shared memory instead of using __ldg().
-template<int R,int C,int MODE,bool PROFILE=false,int CONFIG=-1,bool PIPELINE_DIAG=false,int REPLAY_DIAG_STAGE=-1,bool GRID_DIAG=false>
+template<int R,int C,int MODE,bool PROFILE=false,int CONFIG=-1,bool PIPELINE_DIAG=false,int REPLAY_DIAG_STAGE=-1,bool GRID_DIAG=false,bool SPLIT33=false>
 __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
  const Meta15* am,const Meta15* bm,const uint64_t* lut,int m,int n,int k,
  const uint32_t* key,const uint32_t* bound,uint32_t* count,uint32_t* hits,uint32_t* digests,WarpStats32* stats,uint32_t* pipeline_diag){
     constexpr int B=64;
+    static_assert(!SPLIT33||(MODE==18&&!PROFILE&&CONFIG==6&&!PIPELINE_DIAG&&REPLAY_DIAG_STAGE<0&&!GRID_DIAG),
+        "V62 is the production MODE18 dataflow with a separate exact split carry");
     constexpr int RESOURCE_CONFIG=(CONFIG<0)?(MODE>=16?1:6):CONFIG;
     static_assert(RESOURCE_CONFIG>=0&&RESOURCE_CONFIG<=7,"invalid SCAN32 resource config");
     static_assert(!PIPELINE_DIAG||(R==4&&C==2&&MODE==18&&!PROFILE&&RESOURCE_CONFIG==6),
@@ -565,7 +574,10 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                         int col1=AR+wc*32+(j+1)*8+2*t+(q&1);
                         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
                         int64_t value0,value1;
-                        if constexpr(SPLIT32){
+                        if constexpr(SPLIT33){
+                            // Never reconstruct 64-bit X on this specialization.
+                            value0=0;value1=0;
+                        }else if constexpr(SPLIT32){
                             value0=int64_t(low[0][q])+int64_t(high[0][q])*4096ll;
                             value1=int64_t(low[1][q])+int64_t(high[1][q])*4096ll;
                         }else if constexpr(MODE==19){
@@ -588,6 +600,9 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                             const uint32_t ga=uint32_t(meta[row].lo);
                             prev[j][q]=replay59<GRID_DIAG>(ar,br0,meta[row].p,meta[col0].p,ga,uint32_t(meta[col0].lo),prev[j][q],value0,&local_stats,diag_sample);
                             prev[j+1][q]=replay59<GRID_DIAG>(ar,br1,meta[row].p,meta[col1].p,ga,uint32_t(meta[col1].lo),prev[j+1][q],value1,&local_stats,diag_sample);
+                        }else if constexpr(SPLIT33){
+                            prev[j][q]=replay46<false,-1,false,false,true>(ar,br0,meta[row].p,meta[col0].p,prev[j][q],0,nullptr,low[0][q],high[0][q]);
+                            prev[j+1][q]=replay46<false,-1,false,false,true>(ar,br1,meta[row].p,meta[col1].p,prev[j+1][q],0,nullptr,low[1][q],high[1][q]);
                         }else{
                         prev[j][q]=replay32_sampled<MODE,PROFILE,PIPELINE_DIAG,REPLAY_DIAG_STAGE>(ar,br0,meta[row].p,meta[col0].p,prev[j][q],value0,local_stats,diag_sample,(PIPELINE_DIAG?&diag_cycles[8]:replay_diag_cycles));
                         prev[j+1][q]=replay32_sampled<MODE,PROFILE,PIPELINE_DIAG,REPLAY_DIAG_STAGE>(ar,br1,meta[row].p,meta[col1].p,prev[j+1][q],value1,local_stats,diag_sample,(PIPELINE_DIAG?&diag_cycles[8]:replay_diag_cycles));
