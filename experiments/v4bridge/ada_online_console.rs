@@ -10,7 +10,10 @@ use std::{
     time::{Duration,Instant,SystemTime,UNIX_EPOCH},
 };
 
-const INTERVAL:Duration=Duration::from_secs(10);
+const INTERVAL:Duration=Duration::from_secs(1);
+// Independent NVML producer; the UI can render while a driver query waits.
+const SENSOR_INTERVAL:Duration=Duration::from_secs(1);
+const SENSOR_FRESH:Duration=Duration::from_secs(3);
 const MAX_PENDING:usize=8192;
 const MAX_LINE:usize=8192;
 static STOP:AtomicBool=AtomicBool::new(false);
@@ -109,7 +112,7 @@ fn write_loop(a:&Shared,file:File)->io::Result<()>{
     }
 }
 fn readings_text(r:Option<Readings>)->(String,String){
-    let r=r.filter(|x|x.when.elapsed()<=Duration::from_secs(20));
+    let r=r.filter(|x|x.when.elapsed()<=SENSOR_FRESH);
     (r.and_then(|x|x.power_mw).map(|x|format!("{:.1} W",f64::from(x)/1000.0)).unwrap_or_else(||"--".into()),
      r.and_then(|x|x.temp_c).map(|x|format!("{x} °C")).unwrap_or_else(||"--".into()))
 }
@@ -161,14 +164,14 @@ impl Console{
                     let (mw,c)=gpu.read();
                     if let Ok(mut s)=t.status.lock(){if s.closing{return;}s.sensor=Some(Readings{power_mw:mw,temp_c:c,when:Instant::now()});}
                     else{return;}
-                    sleep_cancelable(Duration::from_secs(5));
+                    sleep_cancelable(SENSOR_INTERVAL);
                 }
             }else{detail(format_args!("[ADA_SENSOR] NVML or exact PCI mapping unavailable; power/temperature not reported"));}
         });
         if !nv::install_interrupt(){detail(format_args!("[ADA_CONTROL] Windows console stop handler unavailable"));}
         let saved=display_path(&path);
         println!("Starting. Log: {saved}");
-        detail(format_args!("[ADA_HOST] revision=1.1.0 summary_interval_s=10 gpu_ordinal={gpu}"));
+        detail(format_args!("[ADA_HOST] revision=1.1.0 summary_interval_s=1 sensor_interval_s=1 gpu_ordinal={gpu}"));
         Ok(Self{a,written,console_thread:Some(console_thread),started:Instant::now()})
     }
     pub fn finish(mut self,ok:bool,macs:u64){
@@ -294,6 +297,13 @@ mod nv{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn summary_cadence_and_stale_sensors(){
+        assert_eq!(INTERVAL,Duration::from_secs(1));
+        assert_eq!(SENSOR_INTERVAL,Duration::from_secs(1));
+        let old=Readings{power_mw:Some(156300),temp_c:Some(71),when:Instant::now()-SENSOR_FRESH-Duration::from_millis(1)};
+        assert_eq!(readings_text(Some(old)),("--".into(),"--".into()));
+    }
     #[test]
     fn missing_sensor_is_not_zero(){assert_eq!(readings_text(None),("--".into(),"--".into()));}
     #[test]
