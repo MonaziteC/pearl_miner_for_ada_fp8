@@ -1,6 +1,35 @@
-// V62 uses only this additional host dispatch key. ABI and pipe v1 stay unchanged.
-static constexpr const char* ADA_V62_BACKEND="SCAN32_4x2_V62_SPLIT33";
-static constexpr const char* ADA_V62_FN="ada_scan32<4,2,18,false,6,false,-1,false,true>";
+// V64 retains the authenticated pipe v1 and only adds one GPU selection.
+static constexpr const char* ADA_V64_BACKEND="SCAN32_4x2_V64_XPLANE";
+static constexpr const char* ADA_V64_FN="ada_scan32<4,2,18,false,6,false,-1,false,true,true>";
+struct XPlane64Buffers{
+    int device;
+    Buffer<uint32_t> a{size_t(1600)*128*5},b{size_t(10240)*128*5};
+    std::shared_ptr<Buffer<uint8_t>> owner_b;
+    explicit XPlane64Buffers(int dev):device(dev){}
+};
+static XPlane64Buffers& xplane64_buffers(int dev){
+    // The original pipe has one GPU context/queue and one caller. This
+    // scratch is shared BETWEEN admission and production, never across GPUs.
+    static std::unique_ptr<XPlane64Buffers> slot;
+    if(!slot)slot=std::make_unique<XPlane64Buffers>(dev);
+    if(slot->device!=dev)throw std::runtime_error("V64 sidecar ownership changed GPU");
+    return *slot;
+}
+static void xplane64_a(XPlane64Buffers& z,const uint8_t* a){
+    scan_launch32(scan_ref32("xplane64_pack"),1600*128/32,256,a,z.a.p,1600,128);
+    ck(cudaGetLastError());
+}
+static bool xplane64_b(XPlane64Buffers& z,const std::shared_ptr<Buffer<uint8_t>>& b){
+    if(!b)throw std::runtime_error("V64 missing quantized B identity");
+    if(z.owner_b==b)return false;
+    scan_launch32(scan_ref32("xplane64_pack"),10240*128/32,256,b->p,z.b.p,10240,128);
+    ck(cudaGetLastError());
+    // B is immutable while the reference lives; every consumer is ordered
+    // after this launch on the original default stream. Any async error is
+    // fatal at the same event fence; there is no retry on an incomplete sidecar.
+    z.owner_b=b;
+    return true;
+}
 // Preserve the five signed Toom coefficients in the low 40 bits.
 static std::vector<uint64_t> pack59_lut(){
     auto p=v4_pack18(toom_table14<64>());
@@ -284,26 +313,39 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
             // The captured live job is still resident and MODE4->MODE18 has already
             // passed all old gates. Any numerical mismatch keeps the admitted MODE18.
             const void* control=scan_ref32("ada_scan32<4,2,18,false,6>");
-            const void* candidate=scan_ref32(ADA_V62_FN);
+            const void* candidate=scan_ref32(ADA_V64_FN);
             cudaFuncAttributes props{};int residency=0;
             cudaError_t re=cudaFuncGetAttributes(&props,candidate);
             if(re==cudaSuccess)
                 re=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&residency,candidate,256,0);
             const bool resources=re==cudaSuccess&&props.maxThreadsPerBlock>=256&&props.numRegs<=80&&
                 props.localSizeBytes==0&&props.sharedSizeBytes<=30208&&residency>=3;
-            std::printf("[ADA_V62_RESOURCE] device=%d regs=%d shared=%zu local=%zu cta=%d candidate_ready=%d\n",
+            std::printf("[ADA_V64_RESOURCE] device=%d regs=%d shared=%zu local=%zu cta=%d candidate_ready=%d\n",
                 dev,props.numRegs,props.sharedSizeBytes,props.localSizeBytes,residency,int(resources));
             if(re!=cudaSuccess)(void)cudaGetLastError();
             if(resources){
-                auto paired=[&](const void* fn,bool digest,float& ms){
+                auto& xp=xplane64_buffers(dev);
+                auto paired=[&](const void* fn,bool digest,float& ms,float* parts=nullptr){
+                    const bool candidate_arm=fn==candidate;
                     ck(cudaMemsetAsync(count.p,0,4));
                     if(digest)ck(cudaMemsetAsync(dig.p,0xff,size_t(tiles)*8*sizeof(uint32_t)));
                     ck(cudaEventRecord(timer.a));
-                    scan_launch32(fn,(m/64)*(n/64),256,da.p,db.p,ad.p,bd.p,am.p,bm.p,p64.p,
+                    if(candidate_arm){
+                        xplane64_a(xp,da.p);ck(cudaEventRecord(split_timer.a));
+                        (void)xplane64_b(xp,job->b);ck(cudaEventRecord(split_timer.b));
+                    }
+                    const uint8_t* ax=candidate_arm?reinterpret_cast<const uint8_t*>(xp.a.p):ad.p;
+                    const uint8_t* bx=candidate_arm?reinterpret_cast<const uint8_t*>(xp.b.p):bd.p;
+                    scan_launch32(fn,(m/64)*(n/64),256,da.p,db.p,ax,bx,am.p,bm.p,p64.p,
                         m,n,k,dk.p,dt.p,count.p,hits.p,digest?dig.p:nullptr,nullptr,nullptr);
                     ck(cudaGetLastError());
                     ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));
                     ck(cudaEventElapsedTime(&ms,timer.a,timer.b));
+                    if(candidate_arm&&parts){
+                        ck(cudaEventElapsedTime(parts,timer.a,split_timer.a));
+                        ck(cudaEventElapsedTime(parts+1,split_timer.a,split_timer.b));
+                        ck(cudaEventElapsedTime(parts+2,split_timer.b,timer.b));
+                    }
                     uint32_t count_out=0;ck(cudaMemcpy(&count_out,count.p,4,cudaMemcpyDeviceToHost));
                     if(count_out>uint32_t(tiles))return false;
                     std::vector<uint32_t> got_hits(count_out);
@@ -318,16 +360,19 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
                 };
                 float a1=0,b1=0,b2=0,a2=0,untimed=0;
                 if(!paired(control,true,a1))return 4;
-                const bool good1=paired(candidate,true,b1);
-                const bool good2=paired(candidate,true,b2);
+                float parts1[3]{},parts2[3]{};
+                const bool good1=paired(candidate,true,b1,parts1);
+                const bool good2=paired(candidate,true,b2,parts2);
                 if(!paired(control,true,a2))return 4;
                 const bool plain_hits=paired(candidate,false,untimed);
                 const bool exact=good1&&good2&&plain_hits;
                 const float saved=((a1+a2)-(b1+b2))*0.5f;
                 const bool select=exact&&saved>=4.75f&&b1<a1&&b2<a2;
-                std::printf("[ADA_V62_ABBA] real_job=1 credited=0 all_tiles=%d A1_ms=%.6f B1_ms=%.6f B2_ms=%.6f A2_ms=%.6f saved_ms=%.6f gate_min_ms=4.750 digest_exact=%d plain_hit_set_exact=%d selected=%s\n",
-                    tiles,a1,b1,b2,a2,saved,int(good1&&good2),int(plain_hits),select?ADA_V62_BACKEND:bestname);
-                if(select){bestname=ADA_V62_BACKEND;best=(b1+b2)*0.5f;}
+                std::printf("[ADA_V64_ABBA] real_job=1 credited=0 all_tiles=%d A1_ms=%.6f B1_ms=%.6f B2_ms=%.6f A2_ms=%.6f saved_ms=%.6f gate_min_ms=4.750 digest_exact=%d plain_hit_set_exact=%d selected=%s\n",
+                    tiles,a1,b1,b2,a2,saved,int(good1&&good2),int(plain_hits),select?ADA_V64_BACKEND:bestname);
+                std::printf("[ADA_V64_PREP_ABBA] candidate_A1_ms=%.6f candidate_B_cold_ms=%.6f candidate_scan1_ms=%.6f candidate_A2_ms=%.6f candidate_B_reuse_ms=%.6f candidate_scan2_ms=%.6f bytes_A=4096000 bytes_B=26214400\n",
+                    parts1[0],parts1[1],parts1[2],parts2[0],parts2[1],parts2[2]);
+                if(select){bestname=ADA_V64_BACKEND;best=(b1+b2)*0.5f;}
             }
             std::printf("[ADA_CUDA_ADMISSION] device=%d sm=89 modes=4,18 all_tiles=%d official_samples=%d exact_hit_sets=1 digest_disabled_hits=1 PASS\n",dev,tiles,ns);
         }
@@ -372,6 +417,8 @@ __global__ void params28(Params28 x,uint32_t* key,uint32_t* bound,uint32_t* coun
     int i=threadIdx.x;if(i<8){key[i]=x.key[i];bound[i]=x.bound[i];}if(!i)*count=0;
 }
 struct BatchSlot28{
+    bool xplane_b_rebuilt=false;
+    Timer xplane_a;
     Buffer<uint32_t> key,bound,count,hits,dig;
     Timer time,split;
     std::vector<uint8_t> samples;
@@ -422,7 +469,18 @@ int queue_batch28(const std::vector<std::pair<unsigned,std::string>>& batch,cons
         }
         if(mode=="SCAN32_4x2_CHUNK2"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan32<4,2,4,false>"),(m/64)*(n/64),256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);ck(cudaGetLastError());break;}
         if(mode=="SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan32<4,2,18,false,6>"),(m/64)*(n/64),256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);ck(cudaGetLastError());break;}
-        if(mode==ADA_V62_BACKEND){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32(ADA_V62_FN),(m/64)*(n/64),256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);ck(cudaGetLastError());break;}
+        if(mode==ADA_V64_BACKEND){
+            auto& xp=xplane64_buffers(dev);
+            ck(cudaEventRecord(slot.xplane_a.a));
+            xplane64_a(xp,ap);
+            ck(cudaEventRecord(slot.xplane_a.b));
+            slot.xplane_b_rebuilt=xplane64_b(xp,job.b);
+            ck(cudaEventRecord(slot.split.a));
+            scan_launch32(scan_ref32(ADA_V64_FN),(m/64)*(n/64),256,ap,bp,
+                reinterpret_cast<const uint8_t*>(xp.a.p),reinterpret_cast<const uint8_t*>(xp.b.p),
+                z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);
+            ck(cudaGetLastError());break;
+        }
         if(mode=="SCAN32_4x2_V59_GRID_BORROW24"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan32<4,2,22,false,6>"),(m/64)*(n/64),256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);ck(cudaGetLastError());break;}
         throw std::runtime_error("unmapped calibrated backend: "+mode);
         } while(false);
@@ -456,6 +514,13 @@ int queue_batch28(const std::vector<std::pair<unsigned,std::string>>& batch,cons
         }
         o.close();sample.close();strips.close();if(!o||!sample||!strips)throw std::runtime_error("queued output write failed");
         std::ofstream stats(slot.dir+"/worker-stats.txt");stats.precision(10);stats<<mode<<" "<<ms<<"\n";stats.close();if(!stats)throw std::runtime_error("queued stats write failed");
+        if(mode==ADA_V64_BACKEND){
+            float a_ms=0,b_ms=0;
+            ck(cudaEventElapsedTime(&a_ms,slot.xplane_a.a,slot.xplane_a.b));
+            ck(cudaEventElapsedTime(&b_ms,slot.xplane_a.b,slot.split.a));
+            std::printf("[ADA_V64_PREP] seq=%u A_ms=%.6f B_ms=%.6f B_rebuilt=%d scan_ms=%.6f bytes_A=4096000 bytes_B=26214400\n",
+                batch[i].first,a_ms,b_ms,int(slot.xplane_b_rebuilt),scan);
+        }
         std::printf("[SCAN_QUEUE28] device=%d seq=%u backend=%s pack_ms=%.6f scan_ms=%.6f full_ms=%.6f full_TMAC_s=%.6f hits=%u all_digest_decisions=PASS deferred_samples=2\n",dev,batch[i].first,mode.c_str(),pack,scan,ms,double(m)*n*k/(ms*1e9),cnt);
     }
     double collect=std::chrono::duration<double>(std::chrono::steady_clock::now()-submitted).count();

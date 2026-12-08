@@ -87,3 +87,5 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 | V60 UGER real-device cost audit | CONTROL_ONLY / instrumentation, no arithmetic change | A09, V50 MODE18, V56, V59 MODE22 | APPROVE_FOR_MEASUREMENT; V59 excluded from AUTO promotion | [V60 cost audit](algorithm-proposals/V60-uger-cost-audit.md) |
 
 | V62 exact split-to-signed33 | VARIANT / keep signed33 sign through exact same K32 | E01, A09, V31/V50 | Candidate only; matched real admission/resource and time thresholds required | [V62 split signed33](algorithm-proposals/V62-split-signed33.md) |
+
+| V64 XPlane exponent sidecar | A09/E01 VARIANT on V62 Split33; exact once-per-row/K32 exponent-mask generation with same-stream copying | V27/V30/V48/V59/V62/V63 | Candidate; subject to strict SM89 resource limits and original real-job ABBA | [V64 proof/budget](algorithm-proposals/V64-xplane-sidecar.md) |

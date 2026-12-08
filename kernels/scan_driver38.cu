@@ -110,7 +110,7 @@ __global__ void quant26(const uint8_t* raw,const uint32_t* row,const uint32_t* n
 __global__ void quant_samples27(const uint8_t* q,uint8_t* samples,size_t cells){
     int i=threadIdx.x;if(i<64){size_t at=(size_t(i/4)*(cells/4-1)/15)*4+i%4;samples[i]=q[at];}
 }
-static constexpr unsigned payload_algorithm_version=62u;
+static constexpr unsigned payload_algorithm_version=64u;
 
 static int gpu_loop26(int dev,bool online_ada=false){
 #ifdef _WIN32
@@ -164,7 +164,7 @@ static int gpu_loop26(int dev,bool online_ada=false){
                 if(batch.size()!=1)throw std::runtime_error("calibration batch size");
                 auto& item=batch[0];int rc=production_scan21(item.second,false,item.second,dev,mode,&jobs.at(item.first));if(rc)return rc;
                 std::ifstream in(item.second+"/worker-stats.txt");if(!(in>>mode))throw std::runtime_error("worker stats missing");
-                if(online_ada&&mode!="SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR"&&mode!="SCAN32_4x2_V62_SPLIT33")throw std::runtime_error("online exact MODE18/V62 admission failed");
+                if(online_ada&&mode!="SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR"&&mode!="SCAN32_4x2_V64_XPLANE")throw std::runtime_error("online exact MODE18/V64 admission failed");
             }else{
                 int rc=queue_batch28(batch,jobs,dev,mode);if(rc)return rc;
             }
