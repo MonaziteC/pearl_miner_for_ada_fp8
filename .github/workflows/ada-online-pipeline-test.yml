@@ -1,0 +1,112 @@
+name: Ada Windows pipeline test
+'on':
+  push:
+    branches: [ada-online-pipeline-test-ci]
+    paths:
+      - '.github/workflows/ada-online-pipeline-test.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ada-online-pipeline-test-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  rust-host:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      SOURCE_COMMIT: '5b179a5d1689a2d0267037919fd9ed484354a1e4'
+      SOURCE_TREE: '32a68b0422801ce298d729d69d4eae256f009397'
+      BASE_COMMIT: 'cc34b77a9e154c1d44bab64d23879c7edca8c8b5'
+      VERIFIER_COMMIT: 'c205b5e5737f4ba5a82b37464a9b46d1860519a9'
+      ENGINE_SHA256: '475981e2931aca9d521fae7a2dd0d56870b0240ff6b78a30491af59fc0f00fdb'
+      DLL_SHA256: '3e769f6ebe71ebce2c025adeea03e4fa47c4c586d073580ab626ca3d1ed803d1'
+    steps:
+      - name: Preserve pinned LF source bytes
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Checkout the exact locally audited source object
+        shell: pwsh
+        run: |
+          $sourceTree = git rev-parse 'HEAD^1^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $sourceTree -ne $env:SOURCE_TREE) { throw 'Source mirror tree mismatch' }
+          $sourceParent = git rev-parse 'HEAD^^'
+          if ($LASTEXITCODE -ne 0 -or $sourceParent -ne $env:BASE_COMMIT) { throw 'Source mirror parent mismatch' }
+          $changed = @(git diff --name-only 'HEAD^1' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Length -ne 1 -or $changed[0] -ne '.github/workflows/ada-online-pipeline-test.yml') { throw 'CI wrapper must only modify this workflow' }
+          $raw = [Convert]::FromBase64String('dHJlZSAzMmE2OGIwNDIyODAxY2UyOThkNzI5ZDY5ZDRlYWUyNTZmMDA5Mzk3CnBhcmVudCBjYzM0Yjc3YTllMTU0YzFkNDRiYWI2NGQyMzg3OWM3ZWRjYThjOGI1CmF1dGhvciBBc3RyYSBBZGEgRGV2ZWxvcG1lbnQgPGFzdHJhQHVzZXJzLm5vcmVwbHkuZ2l0aHViLmNvbT4gMTc5NjczNTk4MiAtMDgwMApjb21taXR0ZXIgQXN0cmEgQWRhIERldmVsb3BtZW50IDxhc3RyYUB1c2Vycy5ub3JlcGx5LmdpdGh1Yi5jb20+IDE3OTY3MzU5ODIgLTA4MDAKCkFkYTogcGlwZWxpbmUgdHdvIGV4YWN0IG9ubGluZSBob3N0IGxlYXNlcyBvbiBmcm96ZW4gTU9ERTE4Cg==')
+          $rawPath = Join-Path $env:RUNNER_TEMP 'ada-source.commit'
+          [IO.File]::WriteAllBytes($rawPath, $raw)
+          $exact = git hash-object -t commit -w $rawPath
+          if ($LASTEXITCODE -ne 0 -or $exact -ne $env:SOURCE_COMMIT) { throw 'Frozen source object mismatch' }
+          git checkout --detach $exact
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -ne $env:SOURCE_COMMIT -or (git rev-parse 'HEAD^{tree}') -ne $env:SOURCE_TREE) { throw 'Exact source checkout failed' }
+          Write-Output "Source $exact tree $sourceTree base $sourceParent"
+      - uses: actions/checkout@v4
+        with:
+          repository: pearl-research-labs/pearl
+          ref: 'c205b5e5737f4ba5a82b37464a9b46d1860519a9'
+          path: official-v4
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: official-v4/zk-pow -> target
+          key: ada-online-c205b5e-v1
+      - name: Test the Rust host and build the Windows EXE only
+        shell: pwsh
+        run: |
+          if ((git -C official-v4 rev-parse HEAD) -ne $env:VERIFIER_COMMIT) { throw 'Wrong verifier checkout' }
+          rustc -Vv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python experiments/v4bridge/prepare_ada_online.py official-v4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location official-v4/zk-pow
+          cargo test --locked --release --example pearl_ada_online
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release --lib pipeline_verifier_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release --example pearl_ada_online
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+      - name: Verify PE x64 and smoke-test offline-free entry flags
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $exe = Join-Path (Resolve-Path dist) 'Pearl-Ada.exe'
+          Copy-Item official-v4/zk-pow/target/release/examples/pearl_ada_online.exe $exe
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ($bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a -or $pe -lt 64 -or $pe+26 -gt $bytes.Length -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664 -or [BitConverter]::ToUInt16($bytes,$pe+24) -ne 0x20b) { throw 'Not an x64 PE32+ executable' }
+          $version = & $exe --version
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '1[.]2[.]0-pipeline-test') { throw 'Wrong client mode or version' }
+          $help = & $exe --help
+          if ($LASTEXITCODE -ne 0 -or ($help -join ' ') -notmatch '--serial') { throw 'Missing serial control flag' }
+          Write-Output "$version"
+          Write-Output "PE=x64/PE32+ source=$env:SOURCE_COMMIT tree=$env:SOURCE_TREE default=pipeline serial_flag=present"
+          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
+          @"
+          Pearl Ada Windows pipeline test
+
+          Keep the original 1.1 executable as a backup. Put the new Pearl-Ada.exe next to the unchanged MODE18 V60 fp8-payload.dll and fp8-engine.exe. Use your usual configuration. Pipeline is the default; add --serial for the synchronous control. Logs still save automatically and the console stays on one-second updates.
+
+          Frozen fp8-engine.exe SHA-256: $env:ENGINE_SHA256
+          Frozen fp8-payload.dll SHA-256: $env:DLL_SHA256
+          Source: $env:SOURCE_COMMIT
+          Source tree: $env:SOURCE_TREE
+          Official verifier: $env:VERIFIER_COMMIT
+          CI run: $env:GITHUB_RUN_ID
+          Windows x64 build and Rust correctness checks only. No GPU, pool, shares or speed were tested in CI.
+          "@ | Set-Content dist/README.txt -Encoding utf8
+          "$hash  Pearl-Ada.exe" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          Get-Content dist/SHA256SUMS.txt
+          $files = @(Get-ChildItem dist -File | Sort-Object Name | ForEach-Object Name)
+          if (($files -join ',') -ne 'Pearl-Ada.exe,README.txt,SHA256SUMS.txt') { throw 'Unexpected bundle content' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-Online-Pipeline-Test-Windows
+          path: dist/*
+          retention-days: 3
+          if-no-files-found: error
