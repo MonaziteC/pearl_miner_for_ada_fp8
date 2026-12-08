@@ -1,0 +1,381 @@
+name: Ada V65 independent Windows SM89 receipt validation
+'on':
+  push:
+    branches: [ada-v65-pipeline-win-once]
+    paths:
+      - '.github/workflows/ada-v65-pipeline-win-once.yml'
+      - '.github/scripts/checkout-ada-v65.ps1'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ada-v65-pipeline-win-once
+  cancel-in-progress: false
+env:
+  INTEGRATION_SOURCE: '1ba8f0948ec020641d41f7fb90ff6d1108ee7a84'
+  INTEGRATION_TREE: 'c53ae038242e489b72bf30c3c52d65bf848f6f86'
+  FROZEN_MIRROR: '37e34c8730cbffe4c617bd83bb3169780cf2747d'
+  V64_CONTROL: '2a4bfd81f34b0c7db1d9d7aa7b5ab2c33451cbc3'
+  VERIFIER_SOURCE: 'c205b5e5737f4ba5a82b37464a9b46d1860519a9'
+  ENGINE_SHA: '475981e2931aca9d521fae7a2dd0d56870b0240ff6b78a30491af59fc0f00fdb'
+  V60_DLL_SHA: '3e769f6ebe71ebce2c025adeea03e4fa47c4c586d073580ab626ca3d1ed803d1'
+jobs:
+  payload:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-v65-pipeline-win-once' && github.run_attempt == '1' }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: frozen
+    steps:
+      - name: Preserve LF source bytes
+        working-directory: .
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          path: frozen
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Verify frozen Windows source and check out exact commit
+        run: ./.github/scripts/checkout-ada-v65.ps1
+      - name: Runner toolchain fingerprint
+        id: image
+        shell: pwsh
+        run: |
+          "version=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      - name: Generate canonical device helpers
+        run: python experiments/fp8/gen_scan_common32.py
+      - name: Restore f780 object
+        id: f780
+        uses: actions/cache/restore@v4
+        with:
+          path: frozen/build/f780.obj
+          key: prl-f780-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('frozen/kernels/f780.cu') }}
+
+      - name: Restore driver38 object
+        id: driver38
+        uses: actions/cache/restore@v4
+        with:
+          path: frozen/build/driver38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-driver38-${{ hashFiles('frozen/build/generated/scan_common.cuh','frozen/kernels/scan_shared_ops.cuh','frozen/kernels/scan_driver38.cu','frozen/kernels/ada_v38_release.cuh','frozen/kernels/scan_runtime.cuh','frozen/kernels/scan_host_api.cuh','frozen/kernels/ada_v65_layout.h','frozen/kernels/ada_v65_mode.h','frozen/kernels/ada_v65_receipt.cuh') }}
+
+      - name: Restore fallback38 object
+        id: fallback38
+        uses: actions/cache/restore@v4
+        with:
+          path: frozen/build/fallback38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-fallback38-${{ hashFiles('frozen/build/generated/scan_common.cuh','frozen/kernels/scan_shared_ops.cuh','frozen/kernels/scan_fallback38.cu','frozen/kernels/ada_v32_warp.cuh','frozen/kernels/ada_v62_mod33.cuh','frozen/kernels/ada_v64_xplane.cuh','frozen/kernels/scan_abi.cuh') }}
+
+      - name: Restore native38 object
+        id: native38
+        uses: actions/cache/restore@v4
+        with:
+          path: frozen/build/native38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-native38-${{ hashFiles('frozen/build/generated/scan_common.cuh','frozen/kernels/scan_shared_ops.cuh','frozen/kernels/scan_native38.cu') }}
+
+      - name: Restore dispatch38 object
+        id: dispatch38
+        uses: actions/cache/restore@v4
+        with:
+          path: frozen/build/dispatch38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-dispatch38-${{ hashFiles('frozen/build/generated/scan_common.cuh','frozen/kernels/scan_shared_ops.cuh','frozen/kernels/scan_dispatch38.cu','frozen/kernels/ada_v38_release.cuh','frozen/kernels/scan_runtime.cuh','frozen/kernels/scan_host_api.cuh','frozen/kernels/scan_abi.cuh','frozen/kernels/ada_v65_layout.h','frozen/kernels/ada_v65_mode.h','frozen/kernels/ada_v65_receipt.cuh') }}
+
+      - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm","nvprune"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build f780 if cache miss
+        if: steps.f780.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++20 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o build/f780.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save f780 object
+        if: steps.f780.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: frozen/build/f780.obj
+          key: ${{ steps.f780.outputs.cache-primary-key }}
+
+      - name: Build driver38 if cache miss
+        if: steps.driver38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -c kernels/scan_driver38.cu -o build/driver38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save driver38 object
+        if: steps.driver38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: frozen/build/driver38.obj
+          key: ${{ steps.driver38.outputs.cache-primary-key }}
+
+      - name: Build fallback38 if cache miss
+        if: steps.fallback38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_fallback38.cu -o build/fallback38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save fallback38 object
+        if: steps.fallback38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: frozen/build/fallback38.obj
+          key: ${{ steps.fallback38.outputs.cache-primary-key }}
+
+      - name: Build native38 if cache miss
+        if: steps.native38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_native38.cu -o build/native38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save native38 object
+        if: steps.native38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: frozen/build/native38.obj
+          key: ${{ steps.native38.outputs.cache-primary-key }}
+
+      - name: Build dispatch38 if cache miss
+        if: steps.dispatch38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -c kernels/scan_dispatch38.cu -o build/dispatch38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save dispatch38 object
+        if: steps.dispatch38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: frozen/build/dispatch38.obj
+          key: ${{ steps.dispatch38.outputs.cache-primary-key }}
+
+
+      - name: Check the Windows C++ receipt layout against the production geometry
+        run: |
+          New-Item -ItemType Directory -Force build/audit | Out-Null
+          cl.exe /nologo /EHsc /std:c++17 /O2 experiments/fp8/check_v65_receipt.cpp /Fo:build/receipt-layout.obj /Fe:build/receipt-layout.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Receipt layout test failed to build' }
+          ./build/receipt-layout.exe | Tee-Object build/audit/v65-portable-layout.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Receipt layout verification failed' }
+      - name: Link Windows x64 SM89-only DLL
+        run: |
+          New-Item -ItemType Directory -Force build/dist,build/audit,build/sm89 | Out-Null
+          nvcc --version | Set-Content -Encoding utf8 build/audit/cuda-version.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot identify CUDA toolkit' }
+          foreach ($obj in @('f780','driver38','dispatch38')) {
+            # Keep the COFF host symbols/registrations for ABI1, strip non-Ada device images.
+            nvprune -arch sm_89 -o "build/sm89/$obj.obj" "build/$obj.obj"
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path "build/sm89/$obj.obj")) { throw "SM89 prune failed: $obj" }
+          }
+          nvcc -shared -cudart static -gencode arch=compute_89,code=sm_89 build/sm89/driver38.obj build/sm89/dispatch38.obj build/fallback38.obj build/native38.obj build/sm89/f780.obj -o build/dist/fp8-payload.dll
+          if ($LASTEXITCODE -ne 0) { throw 'DLL link failed' }
+          $rows = Get-ChildItem build/*.obj,build/sm89/*.obj | Sort-Object FullName | ForEach-Object { "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() )  $( Resolve-Path -Relative $_.FullName )" }
+          $rows | Set-Content -Encoding utf8 build/audit/object-sha256.txt
+      - name: Gate final DLL architecture, mandatory native path and resources
+        run: |
+          $dll = 'build/dist/fp8-payload.dll'
+          $images = & cuobjdump --list-elf $dll
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot list native device images' }
+          $sms = [regex]::Matches(($images -join ' '), 'sm_[0-9]+') | ForEach-Object Value | Sort-Object -Unique
+          if (($sms -join ',') -ne 'sm_89') { throw "Unexpected device images: $sms" }
+          python experiments/fp8/audit_v64_xplane.py $dll | Tee-Object build/audit/v64-native-gate.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Linked fatbin gate failed' }
+          foreach ($flag in @('--dump-sass','--dump-resource-usage')) {
+            cuobjdump $flag $dll | Set-Content -Encoding utf8 ("build/audit/"+$flag.Substring(2)+".txt")
+            if ($LASTEXITCODE -ne 0) { throw "Cannot audit final DLL: $flag" }
+          }
+          $sha = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
+          "$sha  fp8-payload.dll" | Set-Content -Encoding ascii build/audit/payload-sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ada-V65-frozen-DLL
+          path: frozen/build/dist/fp8-payload.dll
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-V65-SM89-Assembly-Audit
+          path: frozen/build/audit/*
+          retention-days: 3
+          if-no-files-found: error
+  host:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-v65-pipeline-win-once' && github.run_attempt == '1' }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: frozen
+    steps:
+      - name: Preserve LF source bytes
+        working-directory: .
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          path: frozen
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Verify frozen Windows source and check out exact commit
+        run: ./.github/scripts/checkout-ada-v65.ps1
+      - uses: actions/checkout@v4
+        with:
+          repository: pearl-research-labs/pearl
+          ref: 'c205b5e5737f4ba5a82b37464a9b46d1860519a9'
+          path: official-v4
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: official-v4/zk-pow -> target
+          key: ada-online-c205b5e-v1
+      - name: Preserve every host gate and build only the compatible EXE
+        run: |
+          if ((git -C ../official-v4 rev-parse HEAD) -ne $env:VERIFIER_SOURCE) { throw 'Verifier source mismatch' }
+          python experiments/v4bridge/prepare_ada_online.py ../official-v4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location ../official-v4/zk-pow
+          cargo test --locked --release --example pearl_ada_online
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release --lib pipeline_verifier_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release --example pearl_ada_online
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          New-Item -ItemType Directory -Force ../host-out | Out-Null
+          Copy-Item ../official-v4/zk-pow/target/release/examples/pearl_ada_online.exe ../host-out/Pearl-Ada.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ada-V65-diagnostics-host
+          path: host-out/Pearl-Ada.exe
+          retention-days: 3
+          if-no-files-found: error
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    needs: [payload, host]
+    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-v65-pipeline-win-once' && github.run_attempt == '1' }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Ada-V65-frozen-DLL
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: Ada-V65-diagnostics-host
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: Pearl-Ada-Online-V1-Windows
+          path: original-v1
+          run-id: '48043901126'
+          github-token: ${{ github.token }}
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Verify actual EXE, both real DLL ABIs and immutable engine
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $engine = Get-Item original-v1/fp8-engine.exe
+          $v60 = Get-Item original-v1/fp8-payload.dll
+          if ((Get-FileHash $engine.FullName).Hash.ToLower() -ne $env:ENGINE_SHA -or (Get-FileHash $v60.FullName).Hash.ToLower() -ne $env:V60_DLL_SHA) { throw 'Original engine or V60 DLL differs from frozen release' }
+          Copy-Item $engine.FullName dist/fp8-engine.exe
+          $oldInfo = & $engine.FullName --payload-info
+          if ($LASTEXITCODE -ne 0 -or $oldInfo -notmatch 'abi=1 algorithm=60') { throw 'Original V60 does not export ABI1' }
+          $newInfo = & ./dist/fp8-engine.exe --payload-info
+          if ($LASTEXITCODE -ne 0 -or $newInfo -notmatch 'abi=1 algorithm=65') { throw 'V65 loader gate failed' }
+          Write-Output $oldInfo
+          Write-Output $newInfo
+          $version = & ./dist/Pearl-Ada.exe --version
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '1[.]2[.]0-compatible') { throw 'Wrong compatible host version' }
+          $help = & ./dist/Pearl-Ada.exe --help
+          if ($LASTEXITCODE -ne 0 -or ($help -join ' ') -notmatch '--serial') { throw 'Missing unchanged user CLI' }
+          foreach ($file in @('Pearl-Ada.exe','fp8-engine.exe','fp8-payload.dll')) {
+            $bytes = [IO.File]::ReadAllBytes((Join-Path (Resolve-Path dist) $file))
+            $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+            if ($bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a -or $pe -lt 64 -or $pe+26 -gt $bytes.Length -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664 -or [BitConverter]::ToUInt16($bytes,$pe+24) -ne 0x20b) { throw "Not x64 PE32+: $file" }
+            $isDll = ([BitConverter]::ToUInt16($bytes,$pe+22) -band 0x2000) -ne 0
+            if ($isDll -ne ($file -like '*.dll')) { throw "Wrong PE kind: $file" }
+          }
+          $fixtures = Join-Path $env:RUNNER_TEMP 'negative-abi'
+          New-Item -ItemType Directory -Force $fixtures | Out-Null
+          Copy-Item $engine.FullName (Join-Path $fixtures 'fp8-engine.exe')
+          Push-Location $fixtures
+          @'
+          extern "C" __declspec(dllexport) unsigned int pm_payload_abi_version(){return 2u;}
+          extern "C" __declspec(dllexport) unsigned int pm_payload_algorithm_version(){return 64u;}
+          extern "C" __declspec(dllexport) int pm_payload_run(int,char**){return 99;}
+          '@ | Set-Content wrong-abi.cpp -Encoding ascii
+          cl.exe /nologo /LD wrong-abi.cpp /Fe:fp8-payload.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to build negative ABI fixture' }
+          $wrongAbi = & ./fp8-engine.exe --payload-info 2>&1
+          if ($LASTEXITCODE -ne 126 -or ($wrongAbi -join ' ') -notmatch 'required_abi=1 payload_abi=2') { throw 'The real engine accepted the wrong ABI' }
+          Pop-Location
+          Write-Output 'Real engine rejects ABI2 (exit 126); no GPU or pool used.'
+          exit 0
+      - name: Exercise the same released EXE against several compatible and invalid frames
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          import struct,subprocess
+          app=Path("dist/Pearl-Ada.exe").resolve()
+          def frame(r=64,p=1,m=1600,n=10240,k=4096,tr=16,tc=32,g=7):
+              return b"ADAPONL1"+struct.pack("<8I",p,r,m,n,k,tr,tc,g)
+          cases={"V60":(frame(r=60),60),"V64":(frame(),64),
+                 "V65":(frame(r=65),65),"future-revision":(frame(r=0xfffffff1,g=0x80000007),0xfffffff1),
+                 "zero-revision":(frame(r=0),None),"pipe-v2":(frame(p=2),None),
+                 "missing-required-capability":(frame(g=3),None),"wrong-tile":(frame(tc=16),None),
+                 "wrong-shape":(frame(m=800),None),"bad-magic":(b"X"+frame()[1:],None),
+                 "truncated":(frame()[:-1],None),"overlong":(frame()+b"X",None)}
+          with TemporaryDirectory() as tmp:
+              for case,(raw,rev) in cases.items():
+                  path=Path(tmp)/"fixture.bin";path.write_bytes(raw)
+                  child=subprocess.run([str(app),"--check-pipe-contract",str(path)],text=True,capture_output=True,timeout=10)
+                  if rev is None:
+                      assert child.returncode!=0 and "PIPE_CONTRACT PASS" not in child.stdout,(case,child.returncode,child.stdout)
+                  else:
+                      assert child.returncode==0 and f"revision={rev} " in child.stdout,(case,child.returncode,child.stdout)
+                  print(f"RELEASE_EXE_FRAME {case} {'REJECT' if rev is None else 'PASS'}")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Seal only independently usable binaries and receipts
+        shell: pwsh
+        run: |
+          @"
+          Pearl Ada V65 (RTX Ada SM89, cert v4)
+          Extract to a NEW folder, leaving V64 and your current install unchanged. The pinned original engine remains byte-identical; the Windows host accepts payload revisions by ABI and capabilities, not by revision.
+          Set PEARL_ADA_V65_RECEIPT=sync (or unset) for the original V64 receipt path, and PEARL_ADA_V65_RECEIPT=overlap for the V65 candidate. Use the identical EXE with its default pipeline in both arms; --serial is NOT this comparison.
+          Both arms must pass the original same-job V64 admission. The V65 candidate additionally checks all 32,000 digests, both hit sets and both official raw strips with zero admission credit. Check ADA_LIVE, credited ADA_V65_TIMELINE and match_id for equal actual job and target in warm online comparisons.
+          CI checked Windows ABI, final GPU assembly, host and layout; no on-device performance, valid groups or share acceptance was tested by CI. No credentials are included.
+          "@ | Set-Content -Encoding utf8 dist/README.txt
+          @{
+            integration_source=$env:INTEGRATION_SOURCE; integration_tree=$env:INTEGRATION_TREE
+            frozen_source_mirror=$env:FROZEN_MIRROR; v64_control_source=$env:V64_CONTROL; verifier_source=$env:VERIFIER_SOURCE
+            workflow_source=$env:GITHUB_SHA; engine_sha256=$env:ENGINE_SHA; cuda_arch='sm_89'; c_abi=1; pipe=1; payload_reported_revision=65
+            original_abba_min_ms=4.750; run_id=$env:GITHUB_RUN_ID; hardware_pool='NOT_TESTED'
+          } | ConvertTo-Json | Set-Content -Encoding utf8 dist/manifest.json
+          Get-ChildItem dist -File | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Get-Content dist/SHA256SUMS.txt
+          $files = @(Get-ChildItem dist -File | Sort-Object Name | ForEach-Object Name)
+          if (($files -join ',') -ne 'fp8-engine.exe,fp8-payload.dll,manifest.json,Pearl-Ada.exe,README.txt,SHA256SUMS.txt') { throw 'Unexpected bundle content' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-V65-Online-Windows
+          path: dist/*
+          retention-days: 3
+          if-no-files-found: error
