@@ -89,6 +89,7 @@ HD inline int anchor_pair58(uint32_t& top,uint32_t hi,uint32_t lo){
 }
 #include "ada_v62_mod33.cuh"
 #include "ada_v64_xplane.cuh"
+#include "ada_v66_prefetch.cuh"
 template<bool DIAG,int DIAG_STAGE=-1,bool ONEHIT=false,bool PAIRMAX=false,bool SPLIT33=false> HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
  const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,uint32_t* diag,int32_t split_low=0,int32_t split_high=0){
     uint32_t plane_start=0,stage_start=0,mask_start=0,finalize_start=0;
@@ -358,11 +359,12 @@ template<> struct SharedMeta32<true>{ExpPlanes p;};
 // CONFIG bits isolate V47 resource changes without changing the arithmetic mode:
 // bit 0 = compact shared metadata; bit 1 = retain raw bytes in shared memory;
 // bit 2 = stage the LUT in shared memory instead of using __ldg().
-template<int R,int C,int MODE,bool PROFILE=false,int CONFIG=-1,bool PIPELINE_DIAG=false,int REPLAY_DIAG_STAGE=-1,bool GRID_DIAG=false,bool SPLIT33=false,bool XPLANE64=false>
+template<int R,int C,int MODE,bool PROFILE=false,int CONFIG=-1,bool PIPELINE_DIAG=false,int REPLAY_DIAG_STAGE=-1,bool GRID_DIAG=false,bool SPLIT33=false,bool XPLANE64=false,bool V66_PREFETCH=false>
 __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
  const Meta15* am,const Meta15* bm,const uint64_t* lut,int m,int n,int k,
  const uint32_t* key,const uint32_t* bound,uint32_t* count,uint32_t* hits,uint32_t* digests,WarpStats32* stats,uint32_t* pipeline_diag){
     constexpr int B=64;
+    static_assert(!V66_PREFETCH||XPLANE64,"Prefetch admission requires the exact XPlane shape");
     static_assert(!XPLANE64||(SPLIT33&&R==4&&C==2),"V64 layout requires 64-row tiles and Split33");
     static_assert(!SPLIT33||(MODE==18&&!PROFILE&&CONFIG==6&&!PIPELINE_DIAG&&REPLAY_DIAG_STAGE<0&&!GRID_DIAG),
         "V62 is the production MODE18 dataflow with a separate exact split carry");
@@ -385,6 +387,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
     static_assert(W<=8,"CTA warp count");
     __shared__ __align__(16) uint8_t enc[5][ROWS][32];
     __shared__ __align__(16) uint8_t src[RAW?ROWS:1][32];
+    __shared__ __align__(16) uint8_t prior[V66_PREFETCH?v66::rows:1][32];
     __shared__ SharedMeta32<COMPACT_META> meta[XPLANE64?1:ROWS];
     __shared__ __align__(16) uint32_t xplanes[XPLANE64?5:1][XPLANE64?128:1];
     __shared__ uint64_t table[SHARED_LUT?256:1];
@@ -395,14 +398,18 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
     int tr=r0/16+wr,tc=c0/32+wc,r=16*tr,c=32*tc;
     int ng=k/32;
     if(cb>=nc)return;
+    if constexpr(V66_PREFETCH)v66_copy_a(src[0],a,r0,k,0);
     if constexpr(PIPELINE_DIAG)diag_clock=uint32_t(clock64());
     if constexpr(SHARED_LUT){
         for(int i=threadIdx.x;i<256;i+=W*32)table[i]=lut[i];
+        if constexpr(V66_PREFETCH)v66_wait_a();
         __syncthreads();
     }
     if constexpr(PIPELINE_DIAG)diag_cycles[0]=uint32_t(clock64())-diag_clock;
     uint32_t prev[4][4]={};
     for(int s=0;s<ng;++s){
+        uint8_t (*a_home)[32]=src;
+        if constexpr(V66_PREFETCH)if(v66::bank(s))a_home=prior;
         bool diag_sample=(s&15)==0;
         uint32_t grid_meta_cycles_local=0;
         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
@@ -412,14 +419,18 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
             int part=lane&7,sub=lane>>3;
             for(int row=warp*4+sub;row<ROWS;row+=W*4){
                 bool arow=row<AR;int idx=arow?r0+row:c0+row-AR;
-                uint32_t x=factor_load4((arow?a:b)+size_t(idx)*k+s*32+4*part);
+                uint32_t x;
+                if constexpr(V66_PREFETCH){
+                    if(row<v66::rows)x=factor_load4(&a_home[row][4*part]);
+                    else x=factor_load4((arow?a:b)+size_t(idx)*k+s*32+4*part);
+                }else x=factor_load4((arow?a:b)+size_t(idx)*k+s*32+4*part);
                 // B side packed once per authenticated B generation. AR is a
                 // multiple of 16: all 4 row subgroups in a warp take same branch.
                 if constexpr(HYBRID){
                     if(!arow){
                         for(int p=0;p<5;++p)*reinterpret_cast<uint32_t*>(&enc[p][row][4*part])=factor_load4(bd+((size_t(s)*5+p)*n+idx)*32+4*part);
                         if(!part)meta[row]=bm[size_t(s)*n+idx];
-                        if constexpr(RAW)*reinterpret_cast<uint32_t*>(&src[row][4*part])=x;
+                        if constexpr(RAW)if(!V66_PREFETCH||row>=v66::rows)*reinterpret_cast<uint32_t*>(&src[row][4*part])=x;
                         continue;
                     }
                 }
@@ -483,7 +494,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                         if constexpr(!COMPACT_META){meta[row].lo=ep.nz?mn:16;meta[row].hi=mx;}
                     }
                 }
-                if constexpr(RAW){*reinterpret_cast<uint32_t*>(&src[row][4*part])=x;}
+                if constexpr(RAW){if(!V66_PREFETCH||row>=v66::rows)*reinterpret_cast<uint32_t*>(&src[row][4*part])=x;}
             }
         }else{
             // Group-major slab encoding. Coalesced dword copy of the
@@ -510,6 +521,10 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
         }
         if constexpr(XPLANE64)xplane64_wait();
         __syncthreads();
+        if constexpr(V66_PREFETCH){
+            // Inactive raw bank is disjoint from this window's A and all B.
+            if(v66::next(s,ng))v66_copy_a(v66::bank(s)?src[0]:prior[0],a,r0,k,s+1);
+        }
         if constexpr(GRID_DIAG)if(diag_sample){
             const uint32_t meta_max=__reduce_max_sync(0xffffffffu,grid_meta_cycles_local);
             if(lane==0){++local_stats.grid_meta_samples;local_stats.grid_meta_cycles+=meta_max;}
@@ -599,7 +614,9 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[3]+=uint32_t(clock64())-diag_clock;
                         const uint8_t *ar,*br0,*br1;
                         if constexpr(RAW){
-                            ar=src[row];br0=src[col0];br1=src[col1];
+                            if constexpr(V66_PREFETCH)ar=(wr<2?a_home:src)[row];
+                            else ar=src[row];
+                            br0=src[col0];br1=src[col1];
                         }else{
                             ar=a+size_t(r0+row)*k+32*s;
                             br0=b+size_t(c0+col0-AR)*k+32*s;
@@ -683,6 +700,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
         }
         }
         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
+        if constexpr(V66_PREFETCH)if(v66::next(s,ng))v66_wait_a();
+        // The existing end barrier makes other lanes' copies visible before reuse.
         __syncthreads();
         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[5]+=uint32_t(clock64())-diag_clock;
     }
