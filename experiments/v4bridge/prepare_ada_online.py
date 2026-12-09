@@ -32,3 +32,4 @@ pipeline = dest.parent / "ada_online_pipeline"
 pipeline.mkdir(exist_ok=True)
 shutil.copyfile(bridge / "ada_online_pipeline.rs", pipeline / "run.rs")
 shutil.copyfile(bridge / "ada_pipeline_state.rs", pipeline / "state.rs")
+shutil.copyfile(bridge / "ada_pipeline_abba.rs", pipeline / "abba.rs")

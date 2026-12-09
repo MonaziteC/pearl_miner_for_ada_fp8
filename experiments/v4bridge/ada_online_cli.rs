@@ -30,6 +30,8 @@ macro_rules! trace {
 
 #[path="ada_online_pipeline/state.rs"]
 mod pipeline_state;
+#[path="ada_online_pipeline/abba.rs"]
+mod pipeline_abba;
 #[path="ada_online_pipeline/run.rs"]
 mod pipeline;
 
@@ -326,7 +328,7 @@ fn settings()->Result<Option<Settings>>{
         worker:"Ada-FP8".into(),password:std::env::var("PEARL_POOL_PASS").unwrap_or_else(|_|"x".into()),gpu:0,seconds:0,serial:false};
     while let Some(k)=args.next(){
         if k=="--help"||k=="-h"{println!("{HELP}");return Ok(None);}
-        if k=="--version"{println!("Pearl-Ada-Online 1.2.0-compatible (CUDA SM89, payload ABI 1 / pipe v1, cert=4)");return Ok(None);}
+        if k=="--version"{println!("Pearl-Ada-Online 1.3.0-compatible (CUDA SM89, payload ABI 1 / pipe v1, cert=4)");return Ok(None);}
         if k=="--check-pipe-contract"{
             let path=args.next().context("contract fixture path missing")?;
             ensure!(args.next().is_none(),"only one contract fixture path is permitted");

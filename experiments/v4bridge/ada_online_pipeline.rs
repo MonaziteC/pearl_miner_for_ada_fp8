@@ -2,6 +2,7 @@
 // has one logical worker; no worker reads the pool or commits credit.
 use super::*;
 use super::pipeline_state::{Book,Key,Stage,MAX_LEASES};
+use super::pipeline_abba::{Abba,Stamp,Sample,Update,MEASURED_GROUPS,WARM_GROUPS};
 use std::sync::atomic::{AtomicBool,AtomicU64,Ordering};
 use std::sync::mpsc::{Receiver,SyncSender,TryRecvError};
 
@@ -17,24 +18,56 @@ impl Span{
 #[derive(Default,Clone,Copy)] struct Timings{
     cpu:Span,quant:Span,scan:Span,verify:Span,sample:[u128;2],
     reserve_us:u128,gpu_dispatch_us:u128,verify_dispatch_us:u128,
+    ahead_hit:bool,ahead_rng:u128,ahead_meta:u128,
 }
-struct Lease{key:Key,job:Job,tmp:Scratch,times:Timings}
+struct Lease{key:Key,job:Job,tmp:Scratch,times:Timings,stamp:Stamp}
 struct Prepared{lease:Lease,plan:work::PipelinePlan}
 struct Scanned{lease:Lease,committed:work::Work}
 struct Checked{lease:Lease,committed:work::Work,hits:Vec<u8>}
 enum Event{Prepared(Prepared),Scanned(Scanned),Checked(Checked),Stale(Key,Stage),Fault(anyhow::Error)}
-#[derive(Default)] struct Live{epoch:Arc<AtomicU64>,quit:AtomicBool}
+#[derive(Default)] struct Live{epoch:Arc<AtomicU64>,generation:AtomicU64,quit:AtomicBool}
 impl Live{
     fn current(&self,k:Key)->bool{!self.quit.load(Ordering::Acquire)&&self.epoch.load(Ordering::Acquire)==k.epoch}
-    fn stop(&self){self.quit.store(true,Ordering::Release);self.epoch.store(0,Ordering::Release);}
+    fn candidate_current(&self,k:Key,stamp:Stamp)->bool{
+        stamp.ahead&&self.current(k)&&self.generation.load(Ordering::Acquire)==stamp.generation
+    }
+    fn stop(&self){self.quit.store(true,Ordering::Release);self.epoch.store(0,Ordering::Release);self.generation.store(0,Ordering::Release);}
+}
+// The spare input is not a lease: no sequence ID, file, hash or device work exists yet.
+fn one_use<T>(slot:&mut Option<(u64,u32,u64,T)>,epoch:u64,bits:u32,generation:u64)->Option<T>{
+    slot.take().and_then(|(e,b,g,v)|if (epoch,bits,generation)==(e,b,g){Some(v)}else{None})
 }
 fn prepare_worker(mut cache:work::Resident,rx:Receiver<Lease>,tx:SyncSender<Event>,live:&Live,origin:Instant){
-    while let Ok(mut lease)=rx.recv(){
+    let mut queued=None;
+    let mut spare:Option<(u64,u32,u64,work::UnboundA)>=None;
+    loop{
+        let received=if let Some(lease)=queued.take(){Ok(lease)}else if spare.is_none(){rx.recv()}else{
+            // A spare must be destroyed even if an invalid/freshness update
+            // prevents the controller from issuing another actual lease.
+            match rx.recv_timeout(Duration::from_millis(4)){
+                Ok(lease)=>Ok(lease),
+                Err(mpsc::RecvTimeoutError::Timeout)=>{
+                    if let Some((epoch,bits,generation,_))=spare.as_ref(){
+                        let k=Key{seq:0,epoch:*epoch,bits:*bits};
+                        if !live.candidate_current(k,Stamp{generation:*generation,ahead:true,refill:false}){spare=None;}
+                    }
+                    if live.quit.load(Ordering::Acquire){break;}
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected)=>break,
+            }
+        };
+        let Ok(mut lease)=received else{break;};
         if live.quit.load(Ordering::Acquire){break;}
         let k=lease.key;
+        let stamp=lease.stamp;
+        let can_use=live.candidate_current(k,stamp);
+        let input=if can_use{one_use(&mut spare,k.epoch,k.bits,stamp.generation)}else{spare.take();None};
         let event=if !live.current(k){Event::Stale(k,Stage::Prepare)} else {
+            lease.times.ahead_hit=input.is_some();
+            if let Some(a)=&input{lease.times.ahead_rng=a.rng_us;lease.times.ahead_meta=a.meta_us;}
             lease.times.cpu=Span::begin(origin.elapsed().as_micros());
-            let q=work::pipeline_prepare(lease.job.header,lease.job.parent,lease.job.bits,&lease.tmp.0,&mut cache);
+            let q=work::pipeline_prepare(lease.job.header,lease.job.parent,lease.job.bits,&lease.tmp.0,&mut cache,input);
             lease.times.cpu.end(origin);
             match q{
                 Ok(plan) if live.current(k)=>Event::Prepared(Prepared{lease,plan}),
@@ -43,7 +76,21 @@ fn prepare_worker(mut cache:work::Resident,rx:Receiver<Lease>,tx:SyncSender<Even
             }
         };
         let failed=matches!(&event,Event::Fault(_));
+        let refill=matches!(&event,Event::Prepared(_))&&stamp.refill;
         if tx.send(event).is_err()||failed{break;}
+        if refill&&live.candidate_current(k,stamp){
+            // Only spend spare CPU when this owner has no actual queued lease.
+            // Keep the same CPU thread, random generator and exact metadata.
+            match rx.try_recv(){
+                Ok(next)=>queued=Some(next),
+                Err(TryRecvError::Disconnected)=>break,
+                Err(TryRecvError::Empty)=>match work::prepare_unbound_a(||live.candidate_current(k,stamp)){
+                    Ok(Some(a))=>spare=Some((k.epoch,k.bits,stamp.generation,a)),
+                    Ok(None)=>{},
+                    Err(e)=>{let _=tx.send(Event::Fault(e.context("pipeline speculative exact A preparation")));break;}
+                },
+            }
+        }
     }
 }
 fn gpu_one(gpu:&mut Gpu,mut item:Prepared,b_seed:&mut Option<work::DeviceBIdentity>,live:&Live,origin:Instant)->Result<Event>{
@@ -132,6 +179,28 @@ fn stale(k:Key,stage:Stage,book:&mut Book<Checked>,stats:&mut Stats)->Result<()>
 fn has_time(s:&Settings,start:Instant)->bool{
     !ui::stopping()&&(s.seconds==0||start.elapsed()<Duration::from_secs(s.seconds))
 }
+fn trial_update(update:Update,wire:&Wire){
+    match update{
+        Update::None=>{},
+        Update::Started{attempt}=>{
+            if let Some(job)=&wire.current{trace!("[ADA_HOST_ABBA_START] attempt={attempt} epoch={} match_id={} share_nbits={:08x} warm_groups={WARM_GROUPS} measured_groups={MEASURED_GROUPS} order=A/B/B/A online=1",
+                wire.epoch,job.match_id(),job.bits);}
+        }
+        Update::Discard{reason}=>trace!("[ADA_HOST_ABBA_DISCARD] reason={reason} comparable=0"),
+        Update::Next{index}=>trace!("[ADA_HOST_ABBA_ARM] stage={} next={} previous_completed=1",index+1,if index==3{"control"}else{"ahead"}),
+        Update::Control{reason}=>trace!("[ADA_HOST_ABBA] reason={reason} comparable=0 selected=control"),
+        Update::Choice{arms,ahead,verify_ok}=>{
+            let [a1,b1,b2,a2]=arms;
+            for (arm,m) in ["A1","B1","B2","A2"].into_iter().zip(arms){
+                trace!("[ADA_HOST_ABBA_ARM_RESULT] arm={arm} measured_groups={MEASURED_GROUPS} wall_us={} gpu_idle_sum_us={} verify_p95_us={} cpu_prep_sum_us={} prefetch_hits={} prefetched_rng_sum_us={} prefetched_meta_sum_us={}",
+                    m.wall,m.idle,m.verify_p95,m.cpu,m.ahead_hits,m.ahead_rng,m.ahead_meta);
+            }
+            let a=a1.wall+a2.wall;let b=b1.wall+b2.wall;
+            trace!("[ADA_HOST_ABBA] comparable=1 measured_groups_per_arm={MEASURED_GROUPS} old_us={a} new_us={b} pair1_saved_us={} pair2_saved_us={} gain_percent={:.3} verify_tail_ok={} original_official_samples=2 selected={}",
+                a1.wall as i128-b1.wall as i128,a2.wall as i128-b2.wall as i128,(a as f64/b as f64-1.0)*100.0,u8::from(verify_ok),if ahead{"ahead"}else{"control"});
+        }
+    }
+}
 pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:Gpu,mut cache:work::Resident,
     mut seq:u32,mut next_send:Option<Instant>)->Result<()>{
     let (revision,backend)=gpu.active()?;
@@ -159,8 +228,14 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
             let mut last_log=Instant::now();
             let mut previous:Option<Timings>=None;
             let mut pending=None;
+            let mut trial=Abba::new(start.elapsed().as_micros());
             while has_time(s,start){
                 let ready=wire.ready()?;
+                // A partially read frame is not a new identity. Endpoints
+                // can only advance the trusted epoch through Wire::advance.
+                let job_epoch=wire.current.as_ref().map(|_|wire.epoch);
+                trial_update(trial.sync(start.elapsed().as_micros(),job_epoch,ready&&book.len()==0),wire);
+                live.generation.store(trial.active_generation(),Ordering::Release);
                 if wire.current.is_some(){last_job=Instant::now();}
                 else{ensure!(last_job.elapsed()<Duration::from_secs(90),"no valid V4 work available");}
                 ui::phase(if ready&&wire.current.is_some(){ui::Phase::Mining}else{ui::Phase::Waiting});
@@ -191,22 +266,41 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
                         // Only the network owner sees this, after ordered
                         // ledger retirement and both original official checks.
                         let prior_credit=stats.work;
+                        let prior_submit=stats.sent;
                         settle(s,wire,stats,start,k.epoch,k.seq,&data.lease.job,&data.committed,data.hits,
                             GroupWall{prepare_us:t.cpu.us()+t.quant.us(),gpu_batch_us:t.scan.us(),verify_samples_us:t.verify.us()},&mut next_send)?;
                         let settled_us=start.elapsed().as_micros();
-                        trace!("[ADA_PIPELINE_TIMELINE] epoch={} seq={} reserved_us={} cpu_begin_us={} cpu_end_us={} gpu_handoff_us={} gpu_begin_us={} quant_done_us={} scan_begin_us={} gpu_done_us={} verify_handoff_us={} verify_begin_us={} verify_done_us={} retire_us={retired_us} settle_done_us={settled_us} credited={} timebase=host_session",
-                            k.epoch,k.seq,t.reserve_us,t.cpu.a,t.cpu.b,t.gpu_dispatch_us,t.quant.a,t.quant.b,t.scan.a,t.scan.b,t.verify_dispatch_us,t.verify.a,t.verify.b,u8::from(stats.work!=prior_credit));
+                        let update=if stats.work==prior_credit+1&&wire.epoch==k.epoch {
+                            // Real shares still submit, but unequal ACK latency
+                            // is not evidence of one host arm being faster.
+                            if stats.sent!=prior_submit{trial.discard("share_ack_in_window")}
+                            else{trial.observe(k.epoch,data.lease.stamp,Sample{end:settled_us,gpu_begin:t.quant.a,gpu_end:t.scan.b,
+                                verify:t.verify.us(),cpu:t.cpu.us(),ahead_hit:t.ahead_hit,ahead_rng:t.ahead_rng,ahead_meta:t.ahead_meta})}
+                        }else{trial.discard("stale_or_uncredited")};
+                        trial_update(update,wire);
+                        live.generation.store(trial.active_generation(),Ordering::Release);
+                        trace!("[ADA_PIPELINE_TIMELINE] epoch={} seq={} reserved_us={} cpu_begin_us={} cpu_end_us={} gpu_handoff_us={} gpu_begin_us={} quant_done_us={} scan_begin_us={} gpu_done_us={} verify_handoff_us={} verify_begin_us={} verify_done_us={} retire_us={retired_us} settle_done_us={settled_us} credited={} timebase=host_session ahead={} ahead_hit={} ahead_rng_us={} ahead_meta_us={}",
+                            k.epoch,k.seq,t.reserve_us,t.cpu.a,t.cpu.b,t.gpu_dispatch_us,t.quant.a,t.quant.b,t.scan.a,t.scan.b,t.verify_dispatch_us,t.verify.a,t.verify.b,u8::from(stats.work!=prior_credit),u8::from(data.lease.stamp.ahead),u8::from(t.ahead_hit),t.ahead_rng,t.ahead_meta);
+                    }else{
+                        trial_update(trial.discard("stale_lease"),wire);
+                        live.generation.store(trial.active_generation(),Ordering::Release);
                     }
                 }
                 if !has_time(s,start){break;}
                 if book.len()<MAX_LEASES&&wire.ready()?{
-                    if let Some(job)=wire.current.clone(){
+                    // Re-drain after settlement: a target/header update cannot
+                    // open a trial or reserve another arm with an older tuple.
+                    let job_epoch=wire.current.as_ref().map(|_|wire.epoch);
+                    trial_update(trial.sync(start.elapsed().as_micros(),job_epoch,book.len()==0),wire);
+                    live.generation.store(trial.active_generation(),Ordering::Release);
+                    if let (Some(job),Some(stamp))=(wire.current.clone(),trial.preview(wire.epoch)){
                         seq=seq.checked_add(1).context("worker sequence overflow")?;
                         let key=Key{seq,epoch:wire.epoch,bits:job.bits};
                         let tmp=Scratch::create()?;
                         ensure!(book.reserve(key),"lease cap or monotonicity violated");
                         let times=Timings{reserve_us:start.elapsed().as_micros(),..Timings::default()};
-                        pt.try_send(Lease{key,job,tmp,times})
+                        trial.issued();
+                        pt.try_send(Lease{key,job,tmp,times,stamp})
                             .map_err(|_|anyhow::anyhow!("CPU lease mailbox unexpectedly full or closed"))?;
                     }
                 }
@@ -217,6 +311,7 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
                     Err(mpsc::RecvTimeoutError::Disconnected)=>bail!("pipeline workers disconnected"),
                 }
             }
+            trial_update(trial.finish(),wire);
             stats.log(start.elapsed().as_secs_f64(),wire.last_valid_epoch);
             Ok(())
         })();
@@ -230,4 +325,18 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
     });
     wire.pipeline_epoch=None;
     result
+}
+
+#[cfg(test)]
+mod ahead_tests{
+    use super::one_use;
+    #[test]fn ahead_slot_moves_once_and_rejects_wrong_epoch_target_or_comparison_arm(){
+        let mut slot=Some((2,11,5,String::from("unbound")));
+        assert_eq!(one_use(&mut slot,2,11,5).as_deref(),Some("unbound"));
+        assert!(one_use(&mut slot,2,11,5).is_none());
+        for (e,b,g) in [(3,11,5),(2,12,5),(2,11,6)]{
+            let mut slot=Some((2,11,5,String::from("unbound")));
+            assert!(one_use(&mut slot,e,b,g).is_none());assert!(slot.is_none());
+        }
+    }
 }

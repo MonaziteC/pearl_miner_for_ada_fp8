@@ -63,17 +63,22 @@ pub struct Work {
     ids: Vec<usize>,
 }
 fn random_plane(rows: usize) -> Result<Vec<u8>> {
+    random_plane_while(rows,||true).context("infallible live random A source unexpectedly cancelled")
+}
+fn random_plane_while(rows: usize, keep:impl Fn()->bool) -> Option<Vec<u8>> {
     // Same triangular int8 support as MODE18's original production-shaped path.
+    if !keep(){return None;}
     let mut x = vec![0u8; rows*K];
     let mut rng = rand::rng();
     let mut entropy = [0u8; 16384];
     for dst in x.chunks_mut(entropy.len()/2) {
+        if !keep(){return None;}
         rng.fill_bytes(&mut entropy[..dst.len()*2]);
         for (v, s) in dst.iter_mut().zip(entropy.chunks_exact(2)) {
             *v = (i16::from(s[0] & 127) + i16::from(s[1] & 127) - 127) as i8 as u8;
         }
     }
-    Ok(x)
+    if keep(){Some(x)}else{None}
 }
 fn tree(v: &[u8], key: [u8; 32]) -> Result<Tree> {
     Ok(Arc::new(MerkleTree::with_chunk_len(&HASH.pad(v), key, HASH.chunk_len())?))
@@ -122,11 +127,17 @@ fn metadata(v:&[u8],rows:usize)->Result<Vec<[u32;3]>>{
 fn commit_host(
     header:IncompleteBlockHeader,parent:BlockHeader,bits:u32,cache:&mut Resident,
 )->Result<(Work,Vec<u8>,Sides<[u8;32]>)>{
+    commit_host_a(header,parent,bits,cache,None)
+}
+fn commit_host_a(
+    header:IncompleteBlockHeader,parent:BlockHeader,bits:u32,cache:&mut Resident,raw_a:Option<Vec<u8>>,
+)->Result<(Work,Vec<u8>,Sides<[u8;32]>)>{
     ensure!(header.prev_block==parent.block_hash(),"parent changed");
     let job=JobParams{ancestor_header:parent,common:CommonParams{k:K as u32,r:32,quant:Quant::Fp8E4M3Prequant,device:Device::B200},
         operands:Sides{a:OperandParams{num_rows:M as u32,hash_id:HASH,tile_size:H as u32},
                        b:OperandParams{num_rows:N as u32,hash_id:HASH,tile_size:W as u32}},moe:None};
-    let a=random_plane(M)?;
+    let a=match raw_a{Some(a)=>a,None=>random_plane(M)?};
+    ensure!(a.len()==M*K,"bad raw A size");
     if cache.parent!=Some(parent.block_hash()){
         cache.raw_b=Arc::new(random_plane(N)?);
         let kb=key_b(&parent);
@@ -199,18 +210,32 @@ pub struct PipelinePlan{
     noise_a:OperandNoise,meta_a:Vec<[u32;3]>,
     merkle_us:u128,meta_us:u128,cpu_us:u128,
 }
+// Intentionally no header/parent/target, transcript key, nonce, lease or files.
+pub struct UnboundA { raw:Vec<u8>, meta:Vec<[u32;3]>, pub rng_us:u128, pub meta_us:u128 }
+pub fn prepare_unbound_a(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
+    let begin=Instant::now();
+    let Some(raw)=random_plane_while(M,&keep) else{return Ok(None);};
+    let rng_us=begin.elapsed().as_micros();
+    if !keep(){return Ok(None);}
+    let begin=Instant::now();
+    let meta=metadata(&raw,M)?;
+    let meta_us=begin.elapsed().as_micros();
+    if !keep(){return Ok(None);}
+    Ok(Some(UnboundA{raw,meta,rng_us,meta_us}))
+}
 pub fn pipeline_prepare(
-    header:IncompleteBlockHeader,parent:BlockHeader,bits:u32,path:&Path,cache:&mut Resident,
+    header:IncompleteBlockHeader,parent:BlockHeader,bits:u32,path:&Path,cache:&mut Resident,ahead:Option<UnboundA>,
 )->Result<PipelinePlan>{
     let start=Instant::now();
-    let (mut work,a,seeds)=commit_host(header,parent,bits,cache)?;
+    let (raw,retained_meta)=match ahead {Some(a)=>(Some(a.raw),Some(a.meta)),None=>(None,None)};
+    let (mut work,a,seeds)=commit_host_a(header,parent,bits,cache,raw)?;
     let merkle_us=start.elapsed().as_micros();
     let mut sample_seed=[0;8];OsRng.try_fill_bytes(&mut sample_seed).context("OS entropy unavailable")?;
     work.ids=vec![0,1+(u64::from_le_bytes(sample_seed)%(TILES as u64-1)) as usize];
     let ra:Vec<_>=(0..M as u32).collect();
     let noise_a=sample_noise(K,32,seeds.clone(),&ra,&[]).a;
     let t=Instant::now();
-    let meta_a=metadata(&a,M)?;
+    let meta_a=match retained_meta{Some(m)=>m,None=>metadata(&a,M)?};
     let meta_us=t.elapsed().as_micros();
     fs::write(path.join("deferred26.flag"),b"1")?;
     let mut params=Vec::from(*b"PRLSCN01");
@@ -332,6 +357,14 @@ fn official_pair<A:Send,B:Send>(
 
 #[cfg(test)]
 mod pipeline_verifier_tests{
+    #[test] fn unbound_random_a_honours_cancellation_before_or_during_generation(){
+        use std::cell::Cell;
+        assert!(super::prepare_unbound_a(||false).unwrap().is_none());
+        let calls=Cell::new(0);
+        assert!(super::prepare_unbound_a(||{calls.set(calls.get()+1);calls.get()<3}).unwrap().is_none());
+        assert_eq!(calls.get(),3);
+    }
+
     use super::*;
     use std::sync::{Barrier,atomic::{AtomicUsize,Ordering}};
     #[test] fn both_official_checks_run_concurrently_before_success(){
