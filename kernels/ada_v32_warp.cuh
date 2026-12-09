@@ -90,6 +90,7 @@ HD inline int anchor_pair58(uint32_t& top,uint32_t hi,uint32_t lo){
 #include "ada_v62_mod33.cuh"
 #include "ada_v64_xplane.cuh"
 #include "ada_v66_prefetch.cuh"
+#include "ada_v68_meta.cuh"
 template<bool DIAG,int DIAG_STAGE=-1,bool ONEHIT=false,bool PAIRMAX=false,bool SPLIT33=false> HD inline uint32_t replay46(const uint8_t* a,const uint8_t* b,
  const ExpPlanes& ap,const ExpPlanes& bp,uint32_t prev,int64_t raw,uint32_t* diag,int32_t split_low=0,int32_t split_high=0){
     uint32_t plane_start=0,stage_start=0,mask_start=0,finalize_start=0;
@@ -359,12 +360,13 @@ template<> struct SharedMeta32<true>{ExpPlanes p;};
 // CONFIG bits isolate V47 resource changes without changing the arithmetic mode:
 // bit 0 = compact shared metadata; bit 1 = retain raw bytes in shared memory;
 // bit 2 = stage the LUT in shared memory instead of using __ldg().
-template<int R,int C,int MODE,bool PROFILE=false,int CONFIG=-1,bool PIPELINE_DIAG=false,int REPLAY_DIAG_STAGE=-1,bool GRID_DIAG=false,bool SPLIT33=false,bool XPLANE64=false,bool V66_PREFETCH=false>
+template<int R,int C,int MODE,bool PROFILE=false,int CONFIG=-1,bool PIPELINE_DIAG=false,int REPLAY_DIAG_STAGE=-1,bool GRID_DIAG=false,bool SPLIT33=false,bool XPLANE64=false,bool V66_PREFETCH=false,bool V68_META=false>
 __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,const uint8_t* bd,
  const Meta15* am,const Meta15* bm,const uint64_t* lut,int m,int n,int k,
  const uint32_t* key,const uint32_t* bound,uint32_t* count,uint32_t* hits,uint32_t* digests,WarpStats32* stats,uint32_t* pipeline_diag){
     constexpr int B=64;
     static_assert(!V66_PREFETCH||XPLANE64,"Prefetch admission requires the exact XPlane shape");
+    static_assert(!V68_META||(XPLANE64&&!V66_PREFETCH),"V68 variant only changes exact XPlane metadata access");
     static_assert(!XPLANE64||(SPLIT33&&R==4&&C==2),"V64 layout requires 64-row tiles and Split33");
     static_assert(!SPLIT33||(MODE==18&&!PROFILE&&CONFIG==6&&!PIPELINE_DIAG&&REPLAY_DIAG_STAGE<0&&!GRID_DIAG),
         "V62 is the production MODE18 dataflow with a separate exact split carry");
@@ -389,7 +391,7 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
     __shared__ __align__(16) uint8_t src[RAW?ROWS:1][32];
     __shared__ __align__(16) uint8_t prior[V66_PREFETCH?v66::rows:1][32];
     __shared__ SharedMeta32<COMPACT_META> meta[XPLANE64?1:ROWS];
-    __shared__ __align__(16) uint32_t xplanes[XPLANE64?5:1][XPLANE64?128:1];
+    __shared__ __align__(16) uint32_t xplanes[XPLANE64?640:1];
     __shared__ uint64_t table[SHARED_LUT?256:1];
     int lane=threadIdx.x&31,warp=threadIdx.x/32,g=lane>>2,t=lane&3;
     int nr=m/AR,nc=n/BR;
@@ -413,7 +415,8 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
         bool diag_sample=(s&15)==0;
         uint32_t grid_meta_cycles_local=0;
         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_clock=uint32_t(clock64());
-        if constexpr(XPLANE64)xplane64_stage(reinterpret_cast<uint32_t (*)[128]>(xplanes),ad,bd,rb,cb,ng,s);
+        if constexpr(V68_META)xplane68_stage(xplanes,ad,bd,rb,cb,ng,s);
+        else if constexpr(XPLANE64)xplane64_stage(reinterpret_cast<uint32_t (*)[128]>(xplanes),ad,bd,rb,cb,ng,s);
         if (FUSED){
             // Vector loads + packed exponent bitplanes (V20 proven operation).
             int part=lane&7,sub=lane>>3;
@@ -627,6 +630,11 @@ __global__ void ada_scan32(const uint8_t* a,const uint8_t* b,const uint8_t* ad,c
                             const uint32_t ga=uint32_t(meta[row].lo);
                             prev[j][q]=replay59<GRID_DIAG>(ar,br0,meta[row].p,meta[col0].p,ga,uint32_t(meta[col0].lo),prev[j][q],value0,&local_stats,diag_sample);
                             prev[j+1][q]=replay59<GRID_DIAG>(ar,br1,meta[row].p,meta[col1].p,ga,uint32_t(meta[col1].lo),prev[j+1][q],value1,&local_stats,diag_sample);
+                        }else if constexpr(V68_META){
+                            const uint32_t* xp=xplanes;
+                            const auto ma=xplane68_get(xp,row);
+                            prev[j][q]=replay46<false,-1,false,false,true>(ar,br0,ma,xplane68_get(xp,col0),prev[j][q],0,nullptr,low[0][q],high[0][q]);
+                            prev[j+1][q]=replay46<false,-1,false,false,true>(ar,br1,ma,xplane68_get(xp,col1),prev[j+1][q],0,nullptr,low[1][q],high[1][q]);
                         }else if constexpr(XPLANE64){
                             auto xp=reinterpret_cast<const uint32_t (*)[128]>(xplanes);
                             const auto ma=xplane64_get(xp,row);

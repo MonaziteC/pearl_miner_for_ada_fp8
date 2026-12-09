@@ -1,11 +1,13 @@
 // V64 retains the authenticated pipe v1 and only adds one GPU selection.
 static constexpr const char* ADA_V64_BACKEND="SCAN32_4x2_V64_XPLANE";
 static constexpr const char* ADA_V64_FN="ada_scan32<4,2,18,false,6,false,-1,false,true,true>";
-static constexpr const char* ADA_V66_FN="ada_scan32<4,2,18,false,6,false,-1,false,true,true,true>";
+#include "ada_v68_mode.h"
+static constexpr const char* ADA_V68_FN="ada_scan32<4,2,18,false,6,false,-1,false,true,true,false,true>";
 struct XPlane64Buffers{
     int device;
     Buffer<uint32_t> a{size_t(1600)*128*5},b{size_t(10240)*128*5};
     std::shared_ptr<Buffer<uint8_t>> owner_b;
+    bool b_record=false;
     explicit XPlane64Buffers(int dev):device(dev){}
 };
 static XPlane64Buffers& xplane64_buffers(int dev){
@@ -16,15 +18,16 @@ static XPlane64Buffers& xplane64_buffers(int dev){
     if(slot->device!=dev)throw std::runtime_error("V64 sidecar ownership changed GPU");
     return *slot;
 }
-static void xplane64_a(XPlane64Buffers& z,const uint8_t* a){
-    scan_launch32(scan_ref32("xplane64_pack"),1600*128/32,256,a,z.a.p,1600,128);
+static void xplane64_a(XPlane64Buffers& z,const uint8_t* a,bool records=false){
+    scan_launch32(scan_ref32(records?"xplane68_pack":"xplane64_pack"),1600*128/32,256,a,z.a.p,1600,128);
     ck(cudaGetLastError());
 }
-static bool xplane64_b(XPlane64Buffers& z,const std::shared_ptr<Buffer<uint8_t>>& b){
-    if(!b)throw std::runtime_error("V64 missing quantized B identity");
-    if(z.owner_b==b)return false;
-    scan_launch32(scan_ref32("xplane64_pack"),10240*128/32,256,b->p,z.b.p,10240,128);
+static bool xplane64_b(XPlane64Buffers& z,const std::shared_ptr<Buffer<uint8_t>>& b,bool records=false,bool refresh=false){
+    if(!b)throw std::runtime_error("XPlane missing quantized B identity");
+    if(z.owner_b==b&&z.b_record==records&&!refresh)return false;
+    scan_launch32(scan_ref32(records?"xplane68_pack":"xplane64_pack"),10240*128/32,256,b->p,z.b.p,10240,128);
     ck(cudaGetLastError());
+    z.b_record=records;
     // B is immutable while the reference lives; every consumer is ordered
     // after this launch on the original default stream. Any async error is
     // fatal at the same event fence; there is no retry on an incomplete sidecar.
@@ -41,8 +44,6 @@ static std::vector<uint64_t> pack59_lut(){
     }
     return p;
 }
-#include "ada_v66_mode.h"
-#include "ada_v66_prefetch.h"
 struct ScanBuffers25{
     Buffer<uint8_t> da,db,ad,bd;
     Buffer<Meta15> am,bm;Buffer<uint32_t> dk,dt,count,hits,dig;
@@ -377,63 +378,67 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
                     parts1[0],parts1[1],parts1[2],parts2[0],parts2[1],parts2[2]);
                 if(select){bestname=ADA_V64_BACKEND;best=(b1+b2)*0.5f;}
             }
-            if(ada_v66_trial()){
-                if(std::strcmp(bestname,ADA_V64_BACKEND)){
-                    std::printf("[ADA_V66_ABBA] attempted=0 reason=original_xplane_not_admitted credit=0 selected=%s\n",bestname);
+            // Automatic true-task choice before the V67 host tests CPU scheduling.
+            if(std::strcmp(bestname,ADA_V64_BACKEND)){
+                std::printf("[ADA_V68_ABBA] attempted=0 reason=xplane_not_admitted credit=0 selected=%s\n",bestname);
+            }else{
+                const void* oldfn=scan_ref32(ADA_V64_FN);
+                const void* newfn=scan_ref32(ADA_V68_FN);
+                cudaFuncAttributes prop68{};int occ68=0;
+                cudaError_t err68=cudaFuncGetAttributes(&prop68,newfn);
+                if(err68==cudaSuccess)err68=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ68,newfn,256,0);
+                const bool safe=err68==cudaSuccess&&prop68.maxThreadsPerBlock>=256&&prop68.numRegs<=80
+                    &&prop68.localSizeBytes==0&&prop68.sharedSizeBytes<=29184&&occ68>=3;
+                std::printf("[ADA_V68_RESOURCE] regs=%d shared=%zu local=%zu cta=%d eligible=%d\n",
+                    prop68.numRegs,prop68.sharedSizeBytes,prop68.localSizeBytes,occ68,int(safe));
+                if(err68!=cudaSuccess)(void)cudaGetLastError();
+                if(!safe){
+                    std::printf("[ADA_V68_ABBA] attempted=0 reason=resource_gate credit=0 selected=%s\n",bestname);
                 }else{
-                    const void* oldfn=scan_ref32(ADA_V64_FN);
-                    const void* newfn=scan_ref32(ADA_V66_FN);
-                    cudaFuncAttributes prop66{};int occupancy66=0;
-                    cudaError_t res66=cudaFuncGetAttributes(&prop66,newfn);
-                    if(res66==cudaSuccess)res66=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occupancy66,newfn,256,0);
-                    const bool resource66=res66==cudaSuccess&&prop66.maxThreadsPerBlock>=256
-                        &&prop66.numRegs<=80&&prop66.localSizeBytes==0&&prop66.sharedSizeBytes<=v66::shared_max&&occupancy66>=3;
-                    std::printf("[ADA_V66_RESOURCE] device=%d regs=%d shared=%zu local=%zu cta=%d next_raw_bytes=%d candidate_ready=%d\n",
-                        dev,prop66.numRegs,prop66.sharedSizeBytes,prop66.localSizeBytes,occupancy66,v66::bank_bytes,int(resource66));
-                    if(res66!=cudaSuccess)(void)cudaGetLastError();
-                    if(resource66){
-                        auto& xp=xplane64_buffers(dev);
-                        auto compare=[&](const void* fn,bool digest,float& elapsed){
-                            ck(cudaMemsetAsync(count.p,0,4));
-                            if(digest)ck(cudaMemsetAsync(dig.p,0xff,size_t(tiles)*8*sizeof(uint32_t)));
-                            ck(cudaEventRecord(timer.a));
-                            xplane64_a(xp,da.p);(void)xplane64_b(xp,job->b);
-                            scan_launch32(fn,(m/64)*(n/64),256,da.p,db.p,
-                                reinterpret_cast<const uint8_t*>(xp.a.p),reinterpret_cast<const uint8_t*>(xp.b.p),
-                                am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,digest?dig.p:nullptr,nullptr,nullptr);
-                            ck(cudaGetLastError());ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));
-                            ck(cudaEventElapsedTime(&elapsed,timer.a,timer.b));
-                            if(!std::isfinite(elapsed)||elapsed<=0.0f)return false;
-                            uint32_t nout=0;ck(cudaMemcpy(&nout,count.p,4,cudaMemcpyDeviceToHost));
-                            if(nout>uint32_t(tiles))return false;
-                            std::vector<uint32_t> exact(nout);
-                            if(nout)ck(cudaMemcpy(exact.data(),hits.p,4*nout,cudaMemcpyDeviceToHost));
-                            std::sort(exact.begin(),exact.end());
-                            if(exact!=besthits)return false;
-                            if(digest){
-                                ck(cudaMemcpy(got.data(),dig.p,got.size()*4,cudaMemcpyDeviceToHost));
-                                if(got!=bestdig)return false;
-                            }
-                            return true;
-                        };
-                        float a1=0,b1=0,b2=0,a2=0,untimed=0;
-                        const bool aa=compare(oldfn,true,a1),ab=compare(newfn,true,b1);
-                        const bool ba=compare(newfn,true,b2),bb=compare(oldfn,true,a2);
-                        const bool plain=compare(newfn,false,untimed);
-                        const bool digest_exact=aa&&ab&&ba&&bb;
-                        if(!digest_exact||!plain){
-                            std::fprintf(stderr,"[ADA_V66_ADMISSION] digest_exact=%d digest_disabled_hits=%d credit=0 FAIL\n",int(digest_exact),int(plain));
-                            return 4;
+                    auto& xp=xplane64_buffers(dev);
+                    auto trial=[&](bool rec,bool digest,bool cold,float& elapsed)->bool{
+                        ck(cudaMemsetAsync(count.p,0,4));
+                        if(digest)ck(cudaMemsetAsync(dig.p,0xff,size_t(tiles)*8*sizeof(uint32_t)));
+                        if(!cold)(void)xplane64_b(xp,job->b,rec);
+                        ck(cudaEventRecord(timer.a));
+                        xplane64_a(xp,da.p,rec);
+                        if(cold)(void)xplane64_b(xp,job->b,rec,true);
+                        scan_launch32(rec?newfn:oldfn,(m/64)*(n/64),256,da.p,db.p,
+                            reinterpret_cast<const uint8_t*>(xp.a.p),reinterpret_cast<const uint8_t*>(xp.b.p),
+                            am.p,bm.p,p64.p,m,n,k,dk.p,dt.p,count.p,hits.p,digest?dig.p:nullptr,nullptr,nullptr);
+                        ck(cudaGetLastError());ck(cudaEventRecord(timer.b));ck(cudaEventSynchronize(timer.b));
+                        ck(cudaEventElapsedTime(&elapsed,timer.a,timer.b));
+                        if(!std::isfinite(elapsed)||elapsed<=0)return false;
+                        uint32_t nout=0;ck(cudaMemcpy(&nout,count.p,4,cudaMemcpyDeviceToHost));
+                        if(nout>uint32_t(tiles))return false;
+                        std::vector<uint32_t> exact(nout);
+                        if(nout)ck(cudaMemcpy(exact.data(),hits.p,4*nout,cudaMemcpyDeviceToHost));
+                        std::sort(exact.begin(),exact.end());
+                        if(exact!=besthits)return false;
+                        if(digest){
+                            ck(cudaMemcpy(got.data(),dig.p,got.size()*4,cudaMemcpyDeviceToHost));
+                            if(got!=bestdig)return false;
                         }
-                        const float saved=0.5f*((a1+a2)-(b1+b2));
-                        constexpr float guard=1.842f; // production V65 wall 38.678 ms / 21
-                        const bool picked=saved>=guard&&b1<a1&&b2<a2;
-                        if(picked){bestname=ADA_V66_BACKEND;best=0.5f*(b1+b2);}
-                        std::printf("[ADA_V66_ABBA] attempted=1 real_job=1 credit=0 all_tiles=%d A1_ms=%.6f B1_ms=%.6f B2_ms=%.6f A2_ms=%.6f saved_ms=%.6f gate_min_ms=%.3f digest_exact=1 digest_disabled_hits=1 selected=%s\n",
-                            tiles,a1,b1,b2,a2,saved,guard,bestname);
-                    }else{
-                        std::printf("[ADA_V66_ABBA] attempted=0 reason=resource_gate credit=0 selected=%s\n",bestname);
+                        return true;
+                    };
+                    float cold_a=0,cold_b=0,a1=0,b1=0,b2=0,a2=0,plain_a=0,plain_b=0;
+                    // Same first authenticated job, no credit; both A costs and separate cold B costs.
+                    const bool ca=trial(false,true,true,cold_a),cb=trial(true,true,true,cold_b);
+                    const bool wa=trial(false,true,false,a1),wb=trial(true,true,false,b1),
+                               wc=trial(true,true,false,b2),wd=trial(false,true,false,a2);
+                    const bool pa=trial(false,false,false,plain_a),pb=trial(true,false,false,plain_b);
+                    if(!(ca&&cb&&wa&&wb&&wc&&wd&&pa&&pb)){
+                        std::fprintf(stderr,"[ADA_V68_ADMISSION] real_job=1 credit=0 full_digest_or_hit_set_mismatch FAIL\n");
+                        return 4;
                     }
+                    const float saved=0.5f*((a1+a2)-(b1+b2));
+                    constexpr float guard=1.842f; // Preserve previous GPU advancement floor.
+                    const bool wins=b1<a1&&b2<a2&&saved>=guard&&cold_b<cold_a;
+                    if(wins){bestname=ADA_V68_BACKEND;best=0.5f*(b1+b2);}
+                    std::printf("[ADA_V68_ABBA] attempted=1 real_job=1 credit=0 all_tiles=%d "
+                        "A1_ms=%.6f B1_ms=%.6f B2_ms=%.6f A2_ms=%.6f cold_A_ms=%.6f cold_B_ms=%.6f "
+                        "saved_ms=%.6f gate_min_ms=%.3f digest_exact=1 plain_hit_set_exact=1 selected=%s\n",
+                        tiles,a1,b1,b2,a2,cold_a,cold_b,saved,guard,bestname);
                 }
             }
             std::printf("[ADA_CUDA_ADMISSION] device=%d sm=89 modes=4,18 all_tiles=%d official_samples=%d exact_hit_sets=1 digest_disabled_hits=1 PASS\n",dev,tiles,ns);
@@ -531,14 +536,14 @@ int queue_batch28(const std::vector<std::pair<unsigned,std::string>>& batch,cons
         }
         if(mode=="SCAN32_4x2_CHUNK2"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan32<4,2,4,false>"),(m/64)*(n/64),256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);ck(cudaGetLastError());break;}
         if(mode=="SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR"){ck(cudaEventRecord(slot.split.a));scan_launch32(scan_ref32("ada_scan32<4,2,18,false,6>"),(m/64)*(n/64),256,ap,bp,z.ad.p,z.bd.p,z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);ck(cudaGetLastError());break;}
-        if(mode==ADA_V64_BACKEND||mode==ADA_V66_BACKEND){
+        if(mode==ADA_V64_BACKEND||mode==ADA_V68_BACKEND){
             auto& xp=xplane64_buffers(dev);
             ck(cudaEventRecord(slot.xplane_a.a));
             xplane64_a(xp,ap);
             ck(cudaEventRecord(slot.xplane_a.b));
             slot.xplane_b_rebuilt=xplane64_b(xp,job.b);
             ck(cudaEventRecord(slot.split.a));
-            scan_launch32(scan_ref32(mode==ADA_V66_BACKEND?ADA_V66_FN:ADA_V64_FN),(m/64)*(n/64),256,ap,bp,
+            scan_launch32(scan_ref32(mode==ADA_V68_BACKEND?ADA_V68_FN:ADA_V64_FN),(m/64)*(n/64),256,ap,bp,
                 reinterpret_cast<const uint8_t*>(xp.a.p),reinterpret_cast<const uint8_t*>(xp.b.p),
                 z.am.p,z.bm.p,z.p64.p,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);
             ck(cudaGetLastError());break;
@@ -576,7 +581,7 @@ int queue_batch28(const std::vector<std::pair<unsigned,std::string>>& batch,cons
         }
         o.close();sample.close();strips.close();if(!o||!sample||!strips)throw std::runtime_error("queued output write failed");
         std::ofstream stats(slot.dir+"/worker-stats.txt");stats.precision(10);stats<<mode<<" "<<ms<<"\n";stats.close();if(!stats)throw std::runtime_error("queued stats write failed");
-        if(mode==ADA_V64_BACKEND||mode==ADA_V66_BACKEND){
+        if(mode==ADA_V64_BACKEND||mode==ADA_V68_BACKEND){
             float a_ms=0,b_ms=0;
             ck(cudaEventElapsedTime(&a_ms,slot.xplane_a.a,slot.xplane_a.b));
             ck(cudaEventElapsedTime(&b_ms,slot.xplane_a.b,slot.split.a));
