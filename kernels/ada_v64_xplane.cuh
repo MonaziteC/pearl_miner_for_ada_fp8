@@ -31,7 +31,7 @@ __global__ void xplane64_pack(const uint8_t* original,uint32_t* planes,int rows,
         if(!part)planes[xplane64_at(row/64,windows,window,p,row%64)]=mask;
     }
 }
-__device__ __forceinline__ void xplane64_stage(uint32_t (*dst)[128],const uint8_t* a,const uint8_t* b,
+template<bool COMMIT=true> __device__ __forceinline__ void xplane64_stage(uint32_t (*dst)[128],const uint8_t* a,const uint8_t* b,
         int rblock,int cblock,int windows,int window){
     if(threadIdx.x<160){
         const int p=threadIdx.x/32,lane=threadIdx.x%32;
@@ -40,7 +40,7 @@ __device__ __forceinline__ void xplane64_stage(uint32_t (*dst)[128],const uint8_
         const uint32_t shared_addr=uint32_t(__cvta_generic_to_shared(&dst[p][lane*4]));
         asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"(shared_addr),"l"(base+off):"memory");
     }
-    asm volatile("cp.async.commit_group;":::"memory");
+    if constexpr(COMMIT)asm volatile("cp.async.commit_group;":::"memory");
 }
 __device__ __forceinline__ void xplane64_wait(){
     asm volatile("cp.async.wait_group 0;":::"memory");

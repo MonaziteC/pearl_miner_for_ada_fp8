@@ -21,7 +21,7 @@ __global__ void xplane68_pack(const uint8_t* original,uint32_t* out,int rows,int
     }
 }
 
-__device__ __forceinline__ void xplane68_stage(uint32_t* dst,const uint8_t* a,const uint8_t* b,
+template<bool COMMIT=true> __device__ __forceinline__ void xplane68_stage(uint32_t* dst,const uint8_t* a,const uint8_t* b,
     int rb,int cb,int windows,int s){
     const int t=threadIdx.x;
     if(t<160){
@@ -34,7 +34,7 @@ __device__ __forceinline__ void xplane68_stage(uint32_t* dst,const uint8_t* a,co
         const uint32_t sd=uint32_t(__cvta_generic_to_shared(dst+(t<128?4*row:512+row)));
         asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"(sd),"l"(src+i):"memory");
     }
-    asm volatile("cp.async.commit_group;":::"memory");
+    if constexpr(COMMIT)asm volatile("cp.async.commit_group;":::"memory");
 }
 
 __device__ __forceinline__ ExpPlanes xplane68_get(const uint32_t* src,int row){

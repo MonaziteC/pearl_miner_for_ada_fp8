@@ -1,7 +1,7 @@
 #include "scan_common.cuh"
 #include "scan_runtime.cuh"
 #include "scan_host_api.cuh"
-#include "ada_v68_mode.h"
+#include "ada_v69_mode.h"
 #include <iostream>
 #ifdef _WIN32
 #include <io.h>
@@ -111,7 +111,7 @@ __global__ void quant26(const uint8_t* raw,const uint32_t* row,const uint32_t* n
 __global__ void quant_samples27(const uint8_t* q,uint8_t* samples,size_t cells){
     int i=threadIdx.x;if(i<64){size_t at=(size_t(i/4)*(cells/4-1)/15)*4+i%4;samples[i]=q[at];}
 }
-static constexpr unsigned payload_algorithm_version=68u;
+static constexpr unsigned payload_algorithm_version=69u;
 
 static int gpu_loop26(int dev,bool online_ada=false){
 #ifdef _WIN32
@@ -119,7 +119,7 @@ static int gpu_loop26(int dev,bool online_ada=false){
 #endif
     ck(cudaSetDevice(dev));cudaDeviceProp prop{};ck(cudaGetDeviceProperties(&prop,dev));
     if(online_ada&&(prop.major!=8||prop.minor!=9))throw std::runtime_error("online miner requires an Ada SM89 device; no fallback");
-    if(online_ada)std::fprintf(stderr,"[ADA_V68_ARM] automatic_real_task_abba=1\n");
+    if(online_ada)std::fprintf(stderr,"[ADA_V69_ARM] automatic_real_task_abba=1\n");
     const int maxm=10240,n=4096;bool native=prop.major==12;
     Buffer<uint8_t> a(maxm*32),b(n*32),ad(maxm*32*5),bd(n*32*5),lut(256*5);
     Buffer<uint8_t> raw(size_t(maxm)*n),quant(size_t(maxm)*n);Buffer<uint32_t> rows(size_t(maxm)*3);
@@ -166,7 +166,7 @@ static int gpu_loop26(int dev,bool online_ada=false){
                 if(batch.size()!=1)throw std::runtime_error("calibration batch size");
                 auto& item=batch[0];int rc=production_scan21(item.second,false,item.second,dev,mode,&jobs.at(item.first));if(rc)return rc;
                 std::ifstream in(item.second+"/worker-stats.txt");if(!(in>>mode))throw std::runtime_error("worker stats missing");
-                if(online_ada&&mode!="SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR"&&mode!="SCAN32_4x2_V64_XPLANE"&&mode!=ADA_V68_BACKEND)throw std::runtime_error("online exact MODE18/XPlane/V68 admission failed");
+                if(online_ada&&mode!="SCAN32_4x2_V50_SPLIT32_RESIDUE_PAIR"&&mode!="SCAN32_4x2_V64_XPLANE"&&mode!=ADA_V69_BACKEND)throw std::runtime_error("online exact MODE18/XPlane/V69 admission failed");
             }else{
                 int rc=queue_batch28(batch,jobs,dev,mode);
                 if(rc)return rc;
