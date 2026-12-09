@@ -1,0 +1,441 @@
+name: Ada V70 Windows SM89 DLL only
+'on':
+  push:
+    branches: [ada-v70-dll-win-once]
+    paths: ['.github/workflows/ada-v70-dll-win-once.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ada-v70-dll-win-once
+  cancel-in-progress: false
+env:
+  V70_SOURCE: '77e1362d789bdf5af3b24b3c914c44e3c4c7efbb'
+  V70_TREE: 'a6b205dfe9692b9cd9f5a0fc3a6a5f12f1b18315'
+  ENGINE_SHA: '475981e2931aca9d521fae7a2dd0d56870b0240ff6b78a30491af59fc0f00fdb'
+  HOST_SHA: '498353cdd2671052de843f18694e5631fcd296475bcfd808a41b50652e404d41'
+jobs:
+  payload:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-v70-dll-win-once' && github.run_attempt == '1' }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: frozen
+    steps:
+      - name: Preserve LF source bytes
+        working-directory: .
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          path: frozen
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Verify source parent and apply the reviewed V70 build-source delta
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $wrapper = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $wrapper -ne $env:GITHUB_SHA) { throw 'Wrong workflow source' }
+          $parent = git rev-parse "$wrapper^1"
+          if ($LASTEXITCODE -ne 0 -or $parent -ne 'a16a09b05d3d3890c9c5bc42c9aec0f679182a02') { throw "Wrong base commit: $parent" }
+          $paths = @(git diff --name-only $parent $wrapper)
+          if ($LASTEXITCODE -ne 0 -or ($paths -join ',') -ne '.github/workflows/ada-v70-dll-win-once.yml') { throw 'Build wrapper unexpectedly changed source' }
+          git checkout --detach $parent
+          if ($LASTEXITCODE -ne 0) { throw 'Base checkout failed' }
+          $archive = @'
+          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
+          '@
+          $out = Join-Path $env:RUNNER_TEMP 'v70-reviewed.patch'
+          $bytes = [Convert]::FromBase64String($archive)
+          $mem = [IO.MemoryStream]::new($bytes)
+          $gzip = [IO.Compression.GZipStream]::new($mem,[IO.Compression.CompressionMode]::Decompress)
+          $dest = [IO.File]::Create($out)
+          try { $gzip.CopyTo($dest) } finally { $dest.Dispose(); $gzip.Dispose(); $mem.Dispose() }
+          if ((Get-FileHash $out -Algorithm SHA256).Hash.ToLower() -ne 'b9164d5a8000a5cfd6805fc50b6351fdeadbb15fa9256629a4d540934f8ee0f6') { throw 'Wrong V70 patch bytes' }
+          git apply --index --whitespace=nowarn $out
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to apply V70 reviewed patch' }
+          $tree = git write-tree
+          if ($LASTEXITCODE -ne 0 -or $tree -ne $env:V70_TREE) { throw "Wrong verified build tree: $tree" }
+          Write-Output "V70_BUILD_SOURCE upstream=$env:V70_SOURCE base=$parent tree=$tree workflow=$wrapper"
+      - name: Runner toolchain fingerprint
+        id: image
+        shell: pwsh
+        run: |
+          "version=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      - name: Generate canonical device helpers
+        run: python experiments/fp8/gen_scan_common32.py
+      - name: Restore f780 object
+        id: f780
+        uses: actions/cache/restore@v4
+        with:
+          path: frozen/build/f780.obj
+          key: prl-f780-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-${{ hashFiles('frozen/kernels/f780.cu') }}
+
+      - name: Restore driver38 object
+        id: driver38
+        uses: actions/cache/restore@v4
+        with:
+          path: frozen/build/driver38.obj
+          key: prl-v70-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-driver38-${{ hashFiles('frozen/build/generated/scan_common.cuh','frozen/kernels/scan_shared_ops.cuh','frozen/kernels/scan_driver38.cu','frozen/kernels/ada_v38_release.cuh','frozen/kernels/scan_runtime.cuh','frozen/kernels/scan_host_api.cuh', 'frozen/kernels/ada_v69_mode.h','frozen/kernels/ada_v70_mode.h','frozen/kernels/ada_v69_b.h','frozen/kernels/ada_v66_prefetch.h') }}
+
+      - name: Restore fallback38 object
+        id: fallback38
+        uses: actions/cache/restore@v4
+        with:
+          path: frozen/build/fallback38.obj
+          key: prl-v70-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-fallback38-${{ hashFiles('frozen/build/generated/scan_common.cuh','frozen/kernels/scan_shared_ops.cuh','frozen/kernels/scan_fallback38.cu','frozen/kernels/ada_v32_warp.cuh','frozen/kernels/ada_v62_mod33.cuh','frozen/kernels/ada_v64_xplane.cuh','frozen/kernels/scan_abi.cuh','frozen/kernels/ada_v32_warp.cuh','frozen/kernels/ada_v66_prefetch.h','frozen/kernels/ada_v66_prefetch.cuh','frozen/kernels/ada_v68_meta.h','frozen/kernels/ada_v68_meta.cuh','frozen/kernels/ada_v69_b.h','frozen/kernels/ada_v69_b.cuh','frozen/kernels/ada_scan32_kernel.inc','frozen/kernels/ada_v70_matrix.cuh','frozen/kernels/ada_v70_matrix.h','frozen/kernels/ada_v70_mode.h') }}
+
+      - name: Restore native38 object
+        id: native38
+        uses: actions/cache/restore@v4
+        with:
+          path: frozen/build/native38.obj
+          key: prl-v38-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-native38-${{ hashFiles('frozen/build/generated/scan_common.cuh','frozen/kernels/scan_shared_ops.cuh','frozen/kernels/scan_native38.cu') }}
+
+      - name: Restore dispatch38 object
+        id: dispatch38
+        uses: actions/cache/restore@v4
+        with:
+          path: frozen/build/dispatch38.obj
+          key: prl-v70-obj-v1-win2022-cuda12.8.1-${{ steps.image.outputs.version }}-dispatch38-${{ hashFiles('frozen/build/generated/scan_common.cuh','frozen/kernels/scan_shared_ops.cuh','frozen/kernels/scan_dispatch38.cu','frozen/kernels/ada_v38_release.cuh','frozen/kernels/scan_runtime.cuh','frozen/kernels/scan_host_api.cuh','frozen/kernels/scan_abi.cuh', 'frozen/kernels/ada_v69_mode.h','frozen/kernels/ada_v70_mode.h','frozen/kernels/ada_v69_b.h','frozen/kernels/ada_v66_prefetch.h') }}
+
+      - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm","nvprune"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build f780 if cache miss
+        if: steps.f780.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++20 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o build/f780.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save f780 object
+        if: steps.f780.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: frozen/build/f780.obj
+          key: ${{ steps.f780.outputs.cache-primary-key }}
+
+      - name: Build driver38 if cache miss
+        if: steps.driver38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -c kernels/scan_driver38.cu -o build/driver38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save driver38 object
+        if: steps.driver38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: frozen/build/driver38.obj
+          key: ${{ steps.driver38.outputs.cache-primary-key }}
+
+      - name: Build fallback38 if cache miss
+        if: steps.fallback38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_fallback38.cu -o build/fallback38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save fallback38 object
+        if: steps.fallback38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: frozen/build/fallback38.obj
+          key: ${{ steps.fallback38.outputs.cache-primary-key }}
+
+      - name: Build native38 if cache miss
+        if: steps.native38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_native38.cu -o build/native38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save native38 object
+        if: steps.native38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: frozen/build/native38.obj
+          key: ${{ steps.native38.outputs.cache-primary-key }}
+
+      - name: Build dispatch38 if cache miss
+        if: steps.dispatch38.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -c kernels/scan_dispatch38.cu -o build/dispatch38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save dispatch38 object
+        if: steps.dispatch38.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: frozen/build/dispatch38.obj
+          key: ${{ steps.dispatch38.outputs.cache-primary-key }}
+
+
+      - name: Check the Windows C++ receipt layout against the production geometry
+        run: |
+          New-Item -ItemType Directory -Force build/audit | Out-Null
+          cl.exe /nologo /EHsc /std:c++17 /O2 experiments/fp8/v70_matrix_portable.cpp /Fo:build/receipt-layout.obj /Fe:build/receipt-layout.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Receipt layout test failed to build' }
+          ./build/receipt-layout.exe | Tee-Object build/audit/v70-portable-layout.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Receipt layout verification failed' }
+      - name: Verify packed metadata records with production geometry
+        run: |
+          cl.exe /nologo /EHsc /std:c++17 /O2 experiments/fp8/v68_meta_layout.cpp /Fo:build/metadata-layout.obj /Fe:build/metadata-layout.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata fixture failed to build' }
+          ./build/metadata-layout.exe | Tee-Object build/audit/v70-portable-metadata.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Metadata gate failed' }
+      - name: Link Windows x64 SM89-only DLL
+        run: |
+          New-Item -ItemType Directory -Force build/dist,build/audit,build/sm89 | Out-Null
+          nvcc --version | Set-Content -Encoding utf8 build/audit/cuda-version.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot identify CUDA toolkit' }
+          foreach ($obj in @('f780','driver38','dispatch38')) {
+            # Keep the COFF host symbols/registrations for ABI1, strip non-Ada device images.
+            nvprune -arch sm_89 -o "build/sm89/$obj.obj" "build/$obj.obj"
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path "build/sm89/$obj.obj")) { throw "SM89 prune failed: $obj" }
+          }
+          nvcc -shared -cudart static -gencode arch=compute_89,code=sm_89 build/sm89/driver38.obj build/sm89/dispatch38.obj build/fallback38.obj build/native38.obj build/sm89/f780.obj -o build/dist/fp8-payload.dll
+          if ($LASTEXITCODE -ne 0) { throw 'DLL link failed' }
+          $rows = Get-ChildItem build/*.obj,build/sm89/*.obj | Sort-Object FullName | ForEach-Object { "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() )  $( Resolve-Path -Relative $_.FullName )" }
+          $rows | Set-Content -Encoding utf8 build/audit/object-sha256.txt
+      - name: Gate final DLL architecture, mandatory native path and resources
+        run: |
+          $dll = 'build/dist/fp8-payload.dll'
+          $images = & cuobjdump --list-elf $dll
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot list native device images' }
+          $sms = [regex]::Matches(($images -join ' '), 'sm_[0-9]+') | ForEach-Object Value | Sort-Object -Unique
+          if (($sms -join ',') -ne 'sm_89') { throw "Unexpected device images: $sms" }
+          python experiments/fp8/audit_v70_matrix.py $dll | Tee-Object build/audit/v70-native-gate.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Linked fatbin gate failed' }
+          foreach ($flag in @('--dump-sass','--dump-resource-usage')) {
+            cuobjdump $flag $dll | Set-Content -Encoding utf8 ("build/audit/"+$flag.Substring(2)+".txt")
+            if ($LASTEXITCODE -ne 0) { throw "Cannot audit final DLL: $flag" }
+          }
+          $sha = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
+          "$sha  fp8-payload.dll" | Set-Content -Encoding ascii build/audit/payload-sha256.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: Pearl-Ada-V65-Online-Windows
+          path: official-v65
+          run-id: '48090760068'
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: Pearl-Ada-V67-Windows-Host
+          path: official-v67
+          run-id: '48234460457'
+          github-token: ${{ github.token }}
+      - name: Verify build through original sealed Windows engine and V67 client
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $engine = Get-Item ../official-v65/fp8-engine.exe
+          $hostExe = Get-Item ../official-v67/Pearl-Ada.exe
+          if ((Get-FileHash $engine.FullName).Hash.ToLower() -ne $env:ENGINE_SHA -or (Get-FileHash $hostExe.FullName).Hash.ToLower() -ne $env:HOST_SHA) { throw 'Original Windows engine or client differs' }
+          $staging=Join-Path $env:RUNNER_TEMP 'v70-load-test'
+          New-Item -ItemType Directory -Force $staging | Out-Null
+          Copy-Item $engine.FullName $staging
+          Copy-Item build/dist/fp8-payload.dll $staging
+          $info = & (Join-Path $staging 'fp8-engine.exe') --payload-info
+          if ($LASTEXITCODE -ne 0 -or $info -notmatch 'abi=1 algorithm=70') { throw 'Actual V70 loader ABI gate failed' }
+          Write-Output $info
+          $bytes=[IO.File]::ReadAllBytes((Resolve-Path build/dist/fp8-payload.dll))
+          $pe=[BitConverter]::ToInt32($bytes,0x3c)
+          if ($bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a -or $pe -lt 64 -or $pe+26 -gt $bytes.Length -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664 -or [BitConverter]::ToUInt16($bytes,$pe+24) -ne 0x20b -or (([BitConverter]::ToUInt16($bytes,$pe+22) -band 0x2000) -eq 0)) { throw 'Not a Windows x64 DLL' }
+          $fixture=Join-Path $staging 'V70-hello.bin'
+          [uint32[]]$contract=@(1,70,1600,10240,4096,16,32,7)
+          $wire=[byte[]]::new(40)
+          [Text.Encoding]::ASCII.GetBytes('ADAPONL1').CopyTo($wire,0)
+          [Buffer]::BlockCopy($contract,0,$wire,8,32)
+          [IO.File]::WriteAllBytes($fixture,$wire)
+          $compatible=& $hostExe.FullName --check-pipe-contract $fixture
+          if ($LASTEXITCODE -ne 0 -or ($compatible -join ' ') -notmatch 'PIPE_CONTRACT PASS.*revision=70') { throw 'Frozen V67 client rejected stable V70 ABI/pipe fixture' }
+          Write-Output $compatible
+          $wire[0] = [byte]0
+          $invalid=Join-Path $staging 'invalid-V70-hello.bin'
+          [IO.File]::WriteAllBytes($invalid,$wire)
+          $bad=& $hostExe.FullName --check-pipe-contract $invalid 2>&1
+          $reject=$LASTEXITCODE
+          if ($reject -eq 0) { throw 'Original client accepted malformed ABI1 capability bytes' }
+          @("engine_sha256=$env:ENGINE_SHA","host_sha256=$env:HOST_SHA","$info","$compatible","bad_magic_rejected_exit=$reject","gpu_pool=NOT_TESTED") | Set-Content -Encoding utf8 build/audit/windows-compatibility.txt
+          exit 0
+      - name: Seal the DLL only
+        run: |
+          @"
+          Pearl Ada V70 Windows GPU payload only (matrix-fragment candidate; XPlane control remains). Use the unchanged V67 Pearl-Ada.exe and original fp8-engine.exe in a fresh folder; add this fp8-payload.dll there. Keep the working folder untouched.
+          Run your existing ordinary production command once. Do not set mode variables, change the arguments, or use --serial.
+          ADA_V70_ABBA reports the automatic same-task GPU path choice; the unchanged V67 client then independently reports ADA_HOST_ABBA for its CPU preparation path. GPU qualification credits no work. Inspect ADA_BACKEND and subsequent real ADA_LIVE for actual activity. CI did not run a GPU or connect to the pool.
+          "@ | Set-Content -Encoding utf8 build/dist/README.txt
+          @{
+            v70_source=$env:V70_SOURCE; v70_tree=$env:V70_TREE; workflow_sha=$env:GITHUB_SHA; run_id=$env:GITHUB_RUN_ID
+            cuda_arch='sm_89'; c_abi=1; pipe=1; revision=70; original_exe_sha256=$env:HOST_SHA; original_engine_sha256=$env:ENGINE_SHA
+            hardware_pool='NOT_TESTED'; windows_exe_rebuilt=$false; official_host_run='48234460457'; gpu_automatic_same_task_abba=$true; host_abba='unmodified_v67'
+          } | ConvertTo-Json | Set-Content -Encoding utf8 build/dist/manifest.json
+          Get-ChildItem build/dist -File | Where-Object Name -In 'fp8-payload.dll','README.txt','manifest.json' | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content -Encoding ascii build/dist/SHA256SUMS.txt
+          Get-Content build/dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-V70-Windows-DLL
+          path: |
+            frozen/build/dist/fp8-payload.dll
+            frozen/build/dist/README.txt
+            frozen/build/dist/manifest.json
+            frozen/build/dist/SHA256SUMS.txt
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-V70-SM89-Assembly-Audit
+          path: frozen/build/audit/*
+          retention-days: 3
+          if-no-files-found: error
