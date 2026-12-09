@@ -1,0 +1,147 @@
+name: Ada V67 Windows host EXE only
+'on':
+  push:
+    branches: [ada-v67-host-win-once]
+    paths: ['.github/workflows/ada-v67-host-win-once.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ada-v67-host-win-once
+  cancel-in-progress: false
+env:
+  HOST_SOURCE: '08f6c6534d38fe941326630797ebf18950f592c5'
+  HOST_TREE: '75de046fa6ecf4dc564b554e31c9817a1ad25a04'
+  VERIFIER_SOURCE: 'c205b5e5737f4ba5a82b37464a9b46d1860519a9'
+  ORIGINAL_ENGINE: '475981e2931aca9d521fae7a2dd0d56870b0240ff6b78a30491af59fc0f00fdb'
+  ORIGINAL_V66_DLL: '3651aeb514bee3ac78ec9ba8033a4efd9ccececd1e9e96bb85c6034b686c0620'
+jobs:
+  host:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-v67-host-win-once' && github.run_attempt == '1' }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          path: frozen
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Verify detached exact V67 host tree
+        working-directory: frozen
+        run: |
+          $wrapper = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $wrapper -ne $env:GITHUB_SHA) { throw 'Unexpected workflow commit' }
+          $parent = git rev-parse "$wrapper^1"
+          if ($LASTEXITCODE -ne 0) { throw 'Missing exact source mirror' }
+          $tree = git rev-parse "$parent^{tree}"
+          if ($LASTEXITCODE -ne 0 -or $tree -ne $env:HOST_TREE) { throw 'Wrong pinned source tree' }
+          $delta = @(git diff --name-only $parent $wrapper)
+          if ($LASTEXITCODE -ne 0 -or ($delta -join ',') -ne '.github/workflows/ada-v67-host-win-once.yml') { throw 'Workflow wrapper contains extra source changes' }
+          git -c advice.detachedHead=false checkout --detach $parent
+          if ($LASTEXITCODE -ne 0) { throw 'Source checkout failed' }
+          Write-Output "V67_FROZEN source=$env:HOST_SOURCE mirror=$parent tree=$tree workflow=$wrapper"
+      - uses: actions/checkout@v4
+        with:
+          repository: pearl-research-labs/pearl
+          ref: 'c205b5e5737f4ba5a82b37464a9b46d1860519a9'
+          path: official-v4
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.1'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: official-v4/zk-pow -> target
+          key: ada-online-c205b5e-v1
+      - name: Build and test the actual Windows client only
+        working-directory: frozen
+        run: |
+          $official = git -C ../official-v4 rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $official -ne $env:VERIFIER_SOURCE) { throw 'Wrong Pearl verifier' }
+          python experiments/v4bridge/prepare_ada_online.py ../official-v4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location ../official-v4/zk-pow
+          cargo test --locked --release --example pearl_ada_online
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release --lib pipeline_verifier_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release --example pearl_ada_online
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          New-Item -ItemType Directory -Force ../release-host | Out-Null
+          Copy-Item ../official-v4/zk-pow/target/release/examples/pearl_ada_online.exe ../release-host/Pearl-Ada.exe
+      - uses: actions/download-artifact@v4
+        with:
+          name: Pearl-Ada-V65-Online-Windows
+          run-id: '48090760068'
+          github-token: ${{ github.token }}
+          path: immutable-v65
+      - uses: actions/download-artifact@v4
+        with:
+          name: Pearl-Ada-V66-Windows-DLL
+          run-id: '48222852193'
+          github-token: ${{ github.token }}
+          path: immutable-v66
+      - name: Verify original engine and DLL and exercise actual Windows EXE
+        run: |
+          $candidate = Get-Item ./release-host/Pearl-Ada.exe
+          $engine = Get-Item ./immutable-v65/fp8-engine.exe
+          $dll = Get-Item ./immutable-v66/fp8-payload.dll
+          if ((Get-FileHash $engine.FullName).Hash.ToLower() -ne $env:ORIGINAL_ENGINE -or (Get-FileHash $dll.FullName).Hash.ToLower() -ne $env:ORIGINAL_V66_DLL) { throw 'Original engine or V66 payload identity changed' }
+          $bytes = [IO.File]::ReadAllBytes($candidate.FullName)
+          $pe = [BitConverter]::ToInt32($bytes,0x3c)
+          if ($bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a -or $pe -lt 64 -or $pe+26 -gt $bytes.Length -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664 -or [BitConverter]::ToUInt16($bytes,$pe+24) -ne 0x20b -or (([BitConverter]::ToUInt16($bytes,$pe+22) -band 0x2000) -ne 0)) { throw 'Not a Windows x64 executable' }
+          $staging = Join-Path $env:RUNNER_TEMP 'ada-v67-engine-validation'
+          New-Item -ItemType Directory -Force $staging | Out-Null
+          Copy-Item $engine.FullName $staging
+          Copy-Item $dll.FullName $staging
+          $reported = & (Join-Path $staging 'fp8-engine.exe') --payload-info
+          if ($LASTEXITCODE -ne 0 -or $reported -notmatch 'abi=1 algorithm=66') { throw 'Actual original engine/DLL compatibility failed' }
+          Write-Output $reported
+          @'
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          import struct, subprocess
+          app=Path('release-host/Pearl-Ada.exe').resolve()
+          def run(*args):return subprocess.run([str(app),*map(str,args)],capture_output=True,text=True,timeout=10)
+          v=run('--version');assert v.returncode==0 and '1.3.0-compatible' in v.stdout
+          print(v.stdout.strip())
+          h=run('--help');assert h.returncode==0 and '--serial' in h.stdout and 'prefetch' not in h.stdout.lower()
+          def frame(rev=66,pipe=1,n=10240,g=7):return b'ADAPONL1'+struct.pack('<8I',pipe,rev,1600,n,4096,16,32,g)
+          rows=[(f'v{r}',frame(rev=r),r) for r in [60,64,65,66,9999]]
+          rows += [('wrong_pipe',frame(pipe=2),None),('missing_capability',frame(g=3),None),('wrong_shape',frame(n=5120),None),('truncated',frame()[:-1],None),('overlong',frame()+b'X',None),('zero_revision',frame(rev=0),None)]
+          with TemporaryDirectory() as tmp:
+              for name,raw,revision in rows:
+                  p=Path(tmp)/'hello.bin';p.write_bytes(raw);r=run('--check-pipe-contract',p)
+                  if revision is None: assert r.returncode!=0 and 'PIPE_CONTRACT PASS' not in r.stdout
+                  else: assert r.returncode==0 and 'PIPE_CONTRACT PASS' in r.stdout and f'revision={revision} ' in r.stdout
+                  print('ACTUAL_RELEASE_EXE',name,'REJECT' if revision is None else 'PASS')
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Seal new EXE only
+        run: |
+          @"
+          Pearl Ada V67 host-only. Keep the already-tested V66 DLL and original engine byte for byte. Copy both into a fresh folder and put the new Pearl-Ada.exe beside them. Use the ordinary startup command and existing config; do not set an A/B mode or add --serial. No keys or config are part of this package.
+          The existing pipeline runs the same-job warm A/B/B/A automatically, retaining both official checks. ADA_HOST_ABBA shows both pair measurements and the selected host path. If the trial is discarded or below threshold, the trusted path continues automatically. No GPU, actual pool or live candidate throughput was verified in CI.
+          "@ | Set-Content -Encoding utf8 release-host/README.txt
+          @{
+            host_source=$env:HOST_SOURCE; host_tree=$env:HOST_TREE; workflow_sha=$env:GITHUB_SHA; verifier_source=$env:VERIFIER_SOURCE
+            original_engine_sha256=$env:ORIGINAL_ENGINE; original_v66_dll_sha256=$env:ORIGINAL_V66_DLL; run_id=$env:GITHUB_RUN_ID
+            expected_abi=1; expected_pipe=1; gpu_dll_rebuilt=$false; engine_rebuilt=$false; hardware_pool='NOT_TESTED'
+          } | ConvertTo-Json | Set-Content -Encoding utf8 release-host/manifest.json
+          Get-ChildItem release-host -File | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content -Encoding ascii release-host/SHA256SUMS.txt
+          Get-Content release-host/SHA256SUMS.txt
+          $names=@(Get-ChildItem release-host -File | Sort-Object Name | ForEach-Object Name)
+          if (($names -join ',') -ne 'manifest.json,Pearl-Ada.exe,README.txt,SHA256SUMS.txt') { throw 'Unexpected delivery contents' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-V67-Windows-Host
+          path: release-host/*
+          retention-days: 3
+          if-no-files-found: error
