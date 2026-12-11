@@ -1,13 +1,13 @@
-name: Ada V82 exact in-place RTZ Windows DLL
+name: Ada V82 RTZ Astra5 Early-Q Windows DLL
 'on':
   push:
-    branches: [ada-v82-rtz-dll-win1]
+    branches: [ada-v82-rtz-earlyq-win1]
     paths: ['.github/workflows/ada-v82-rtz-dll-win1.yml']
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: ada-v82-rtz-dll-win1
+  group: ada-v82-rtz-earlyq-win1
   cancel-in-progress: false
 env:
   V83_PUBLIC_COMMIT: 'f79aabb6133ba2794b54e2a35002a9ffd68112fb'
@@ -32,7 +32,7 @@ jobs:
   payload:
     runs-on: windows-2022
     timeout-minutes: 55
-    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-v82-rtz-dll-win1' && github.run_attempt == '1' }}
+    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-v82-rtz-earlyq-win1' && github.run_attempt == '1' }}
     defaults:
       run:
         shell: pwsh
@@ -44,18 +44,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: frozen
-          fetch-depth: 7
+          fetch-depth: 8
           persist-credentials: false
       - name: Verify both public parents and sealed V80, V81, V82 and V83 trees
         run: |
           $ErrorActionPreference = 'Stop'
           $head = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Wrong clean workflow checkout' }
-          $fixed = git rev-parse 'HEAD^1'
+          $rtz = git rev-parse 'HEAD^1'
+          if ($LASTEXITCODE -ne 0 -or $rtz -ne '4797aaf27b38482c9b946bfe804443464f35bb4a') { throw 'Wrong shipped RTZ workflow parent' }
+          $rtzBlob = git rev-parse "${rtz}:.github/workflows/ada-v82-rtz-dll-win1.yml"
+          if ($LASTEXITCODE -ne 0 -or $rtzBlob -ne '22a99a975a802f4cbd4ccff2e9934d4f942efadc') { throw 'Wrong shipped RTZ workflow blob' }
+          $a5Delta = @(git diff --name-only $rtz $head)
+          if ($LASTEXITCODE -ne 0 -or ($a5Delta -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Unexpected Early-Q publishing scope' }
+          $fixed = git rev-parse "$rtz^1"
           if ($LASTEXITCODE -ne 0 -or $fixed -ne 'ae9020c98484216da6fa5a77b502bf99a643d16b') { throw 'Wrong fixed V82 parent' }
           $fixedBlob = git rev-parse "${fixed}:.github/workflows/ada-v82-pure-dll-win2.yml"
           if ($LASTEXITCODE -ne 0 -or $fixedBlob -ne 'd6c47a7db1f41537308a1cb52c1b9c71c63be61b') { throw 'Wrong fixed V82 workflow blob' }
-          $rtzDelta = @(git diff --name-only $fixed $head)
+          $rtzDelta = @(git diff --name-only $fixed $rtz)
           if ($LASTEXITCODE -ne 0 -or ($rtzDelta -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Unexpected publishing scope' }
           $wrapper = git rev-parse "$fixed^1"
           if ($LASTEXITCODE -ne 0 -or $wrapper -ne '7fb9b8e56d75ce08d37b75d7c182e241c5e5e793') { throw 'Wrong original V91 green workflow parent' }
@@ -1918,11 +1924,72 @@ jobs:
           git apply --index $tmp
           if ($LASTEXITCODE -ne 0) { throw 'Applying RTZ patch failed' }
           $after = git write-tree
+          if ($after -ne '87d652577f13eebd75579dcb1ccf09016ac18851') { throw 'Not the effective shipped RTZ tree' }
           $delta = @(git diff --name-only $before $after)
           if (($delta -join ',') -ne 'kernels/ada_scan32_kernel.inc,kernels/ada_v38_release.cuh,kernels/ada_v79_pairs.cuh,kernels/scan_fallback38.cu') { throw "Unexpected RTZ source change: $delta" }
           if (@(git diff --name-only).Count -ne 0) { throw 'Candidate source has unstaged changes' }
           "V82_RTZ_TREE=$after" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Output "V82_RTZ_SOURCE_PASS baseline=$before candidate=$after patch=0db496184e2d0e55212c4a0ff78a3a0a16ee4df0071f48dd9e8f1aa2938440db"
+      - name: Apply exactly one Early-Q host source patch and compile its Windows driver
+        run: |
+          $old = git write-tree
+          if ($old -ne $env:V82_RTZ_TREE -or $old -ne '87d652577f13eebd75579dcb1ccf09016ac18851') { throw 'Wrong sealed RTZ parent tree' }
+          $driver = 'kernels/scan_driver38.cu'
+          if ((Get-FileHash $driver -Algorithm SHA256).Hash.ToLowerInvariant() -ne '8ed1d370169bb50a713489e03e2215d78a4a8b0d03d5b62159c7c28e46447a3e') { throw 'Wrong Early-Q driver preimage' }
+          $archive = @'
+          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
+          '@
+          $tmp = Join-Path $env:RUNNER_TEMP 'Astra5-EarlyQ.patch'
+          $data = [Convert]::FromBase64String(($archive -replace '\s',''))
+          $src = [IO.MemoryStream]::new($data)
+          $gz = [IO.Compression.GZipStream]::new($src,[IO.Compression.CompressionMode]::Decompress)
+          $dst = [IO.File]::Create($tmp)
+          try { $gz.CopyTo($dst) } finally { $dst.Dispose(); $gz.Dispose(); $src.Dispose() }
+          if ((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'e412d81c476d4c54e4d79c6f25d5941ee32b2d1a78604373f44556b47064195f') { throw 'Wrong Early-Q patch' }
+          git apply --check --index $tmp
+          if ($LASTEXITCODE -ne 0) { throw 'Early-Q patch does not apply to original sealed RTZ' }
+          git apply --index $tmp
+          if ($LASTEXITCODE -ne 0) { throw 'Early-Q source patch failed' }
+          $after = git write-tree
+          $delta = @(git diff --name-only $old $after)
+          if ($LASTEXITCODE -ne 0 -or ($delta -join ',') -ne $driver -or @(git diff --name-only).Count -ne 0) { throw 'Early-Q changed more than the one driver' }
+          "A5_EARLYQ_TREE=$after" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Output "EARLYQ_SOURCE_PASS baseline=$old candidate=$after patch=e412d81c476d4c54e4d79c6f25d5941ee32b2d1a78604373f44556b47064195f"
+          $PSNativeCommandUseErrorActionPreference = $false
+          $opt=@('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1')
+          & nvcc @opt -c $driver -o build/v91/earlyq-driver.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/earlyq-driver-ptxas.txt
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/earlyq-driver.obj)) { throw 'Early-Q Windows driver did not compile' }
+          $log = Get-Content -Raw build/audit/earlyq-driver-ptxas.txt
+          $ok = ([regex]::Matches($log, '0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads')).Count
+          if ($ok -ne 5 -or !$log.Contains('noise38_exact') -or !$log.Contains('quant26') -or !$log.Contains('quant_samples27')) { throw 'Mandatory five unchanged zero-spill Early-Q functions missing' }
       - name: Compile Windows exact RTZ plus unchanged V82 numerical reference
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
@@ -1935,7 +2002,7 @@ jobs:
           & nvprune -arch sm_89 -o build/v91/rtz-dispatch-sm89.obj build/v91/rtz-dispatch.obj
           if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/rtz-dispatch-sm89.obj)) { throw 'RTZ SM89 pruning failed' }
           $out='build/v91/dist/A3-RTZ/fp8-payload.dll'
-          & nvcc -shared -cudart static -gencode arch=compute_89,code=sm_89 build/v91/pure-driver.obj build/v91/rtz-dispatch-sm89.obj build/v91/rtz-fallback.obj build/native38.obj build/sm89/f780.obj -o $out
+          & nvcc -shared -cudart static -gencode arch=compute_89,code=sm_89 build/v91/earlyq-driver.obj build/v91/rtz-dispatch-sm89.obj build/v91/rtz-fallback.obj build/native38.obj build/sm89/f780.obj -o $out
           if ($LASTEXITCODE -ne 0 -or !(Test-Path $out)) { throw 'Failed to link standalone Windows RTZ DLL' }
           foreach ($x in @('build/v91/dist/A3-RTZ/fp8-payload.lib','build/v91/dist/A3-RTZ/fp8-payload.exp')) {
             if (Test-Path -LiteralPath $x -PathType Leaf) { Remove-Item -LiteralPath $x -ErrorAction Stop }
@@ -2010,7 +2077,7 @@ jobs:
           $file=(Resolve-Path 'build/v91/dist/A3-RTZ/fp8-payload.dll').Path
           $bytes=[IO.File]::ReadAllBytes($file)
           $strings=[Text.Encoding]::ASCII.GetString($bytes)
-          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
+          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_A5_EARLY_Q] first_live_A=1','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
             if (!$strings.Contains($tag)) { throw "Missing RTZ route marker $tag" }
           }
           foreach ($tag in @('[ADA_V75_ABBA]','[ADA_V82_ABBA]','[ADA_V83_Q_WINDOW]','[ADA_SAMPLE_ABBA_BEGIN]','[ADA_V97_POPC_')) {
@@ -2028,10 +2095,10 @@ jobs:
           $record=Get-Content -Raw build/audit/rtz-final.json | ConvertFrom-Json
           if ($hash -ne $record.dll_sha256 -or (@(Get-ChildItem build/v91/dist/A3-RTZ -Force).Name -join ',') -ne 'fp8-payload.dll') { throw 'DLL changed after final inspection or unexpected file in release directory' }
           Write-Output $info
-          Write-Output "V82_RTZ_DLL_SEAL tree=$env:V82_RTZ_TREE sha256=$hash loader=PASS real_gpu=NOT_RUN"
+          Write-Output "A5_EARLYQ_DLL_SEAL tree=$env:A5_EARLYQ_TREE rtz_tree=$env:V82_RTZ_TREE sha256=$hash loader=PASS real_gpu=NOT_RUN"
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-V82-RTZ-Windows-DLL
+          name: Pearl-Ada-V82-RTZ-EarlyQ-Windows-DLL
           path: frozen/build/v91/dist/A3-RTZ/fp8-payload.dll
           if-no-files-found: error
           retention-days: 1
