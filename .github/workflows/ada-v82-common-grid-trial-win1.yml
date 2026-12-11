@@ -44,14 +44,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: frozen
-          fetch-depth: 8
+          fetch-depth: 16
           persist-credentials: false
       - name: Verify both public parents and sealed V80, V81, V82 and V83 trees
         run: |
           $ErrorActionPreference = 'Stop'
           $head = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Wrong clean workflow checkout' }
-          $eq = git rev-parse 'HEAD^1'
+          $trialDraft = git rev-parse 'HEAD^1'
+          if ($LASTEXITCODE -ne 0 -or $trialDraft -ne 'f92ee3e76ddc0d9234e5faa2c9b60fd371855847') { throw 'Wrong first common-grid workflow parent' }
+          $eq = git rev-parse "$trialDraft^1"
           if ($LASTEXITCODE -ne 0 -or $eq -ne '33d12c361a87c135653ff83821697b59242c4047') { throw 'Wrong immutable Early-Q parent' }
           $eqBlob = git rev-parse "${eq}:.github/workflows/ada-v82-rtz-dll-win1.yml"
           if ($LASTEXITCODE -ne 0 -or $eqBlob -ne '0c95e9321844b260fc3a84c8798695a2b8eb1397') { throw 'Wrong Early-Q workflow blob' }
