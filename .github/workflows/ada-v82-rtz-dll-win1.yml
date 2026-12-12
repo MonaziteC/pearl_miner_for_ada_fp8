@@ -1,13 +1,13 @@
-name: Ada FusedZ0 1062 Windows DLL
+name: Ada R240 1010 Windows DLL
 'on':
   push:
-    branches: [ada-fusedz0-1062-win1]
+    branches: [ada-r240-1010-win1]
     paths: ['.github/workflows/ada-v82-rtz-dll-win1.yml']
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: ada-fusedz0-1062-win1
+  group: ada-r240-1010-win1
   cancel-in-progress: false
 env:
   V83_PUBLIC_COMMIT: 'f79aabb6133ba2794b54e2a35002a9ffd68112fb'
@@ -32,7 +32,7 @@ jobs:
   payload:
     runs-on: windows-2022
     timeout-minutes: 55
-    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-fusedz0-1062-win1' && github.run_attempt == '1' }}
+    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-r240-1010-win1' && github.run_attempt == '1' }}
     defaults:
       run:
         shell: pwsh
@@ -44,16 +44,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: frozen
-          fetch-depth: 11
+          fetch-depth: 12
           persist-credentials: false
       - name: Verify both public parents and sealed V80, V81, V82 and V83 trees
         run: |
           $ErrorActionPreference = 'Stop'
           $head = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Wrong clean workflow checkout' }
-          $tri = git rev-parse 'HEAD^1'
+          $scale = git rev-parse 'HEAD^1'
+          if ($LASTEXITCODE -ne 0 -or $scale -ne '948d1c3e819796cbdb3bc92a90229ae5bcfd86e1') { throw 'Wrong 1062 parent' }
+          if ((@(git diff --name-only $scale $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Unexpected 1010 scope' }
+          $tri = git rev-parse "$scale^1"
           if ($LASTEXITCODE -ne 0 -or $tri -ne 'f9ab16ce8ee6bb4e8b130b48f5b214ec6ff6b526') { throw 'Wrong FusedZ0 1139 parent' }
-          if ((@(git diff --name-only $tri $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Unexpected 1062 scope' }
+          if ((@(git diff --name-only $tri $scale) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Unexpected 1062 scope' }
           $strict = git rev-parse "$tri^1"
           if ($LASTEXITCODE -ne 0 -or $strict -ne '3327d34bdf564bf2a842f508bd2198230b39bbbd') { throw 'Wrong strict 1498 build parent' }
           if ((@(git diff --name-only $strict $tri) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Unexpected FusedZ0 publishing scope' }
@@ -2065,6 +2068,98 @@ jobs:
             if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hashes[$path]) { throw "Wrong FusedZ0 source: $path" }
           }
           Write-Output "ADA1062_SOURCE_PASS tree=$after"
+      - name: Apply the reviewed R240 1010 zero-bias patch
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $before = git write-tree
+          if ($LASTEXITCODE -ne 0) { throw 'No sealed 1062 parent tree' }
+          $packed = @'
+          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
+          TNwpWMQB2wvr8q4U/w8sD8TTKjEAAA==
+          '@
+          $tmp = Join-Path $env:RUNNER_TEMP 'Ada-R240-1010.patch'
+          $buf = [IO.MemoryStream]::new([Convert]::FromBase64String(($packed -replace '\s','')))
+          $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
+          $f = [IO.File]::Create($tmp)
+          try { $gz.CopyTo($f) } finally { $f.Dispose(); $gz.Dispose(); $buf.Dispose() }
+          if ((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'af0e87cd6235c62acc9498fbd2858a58ef2223ae2765e51c59900a9be59c49cf') { throw 'FusedZ0 patch bytes differ' }
+          git apply --check --index $tmp
+          if ($LASTEXITCODE -ne 0) { throw 'FusedZ0 patch does not apply to reviewed 1062' }
+          git apply --index $tmp
+          if ($LASTEXITCODE -ne 0) { throw 'FusedZ0 patch application failed' }
+          $after = git write-tree
+          if ($LASTEXITCODE -ne 0 -or (@(git diff --name-only $before $after) -join ',') -ne 'kernels/ada_scan32_kernel.inc,kernels/ada_v38_release.cuh,kernels/ada_v79_pairs.cuh,kernels/scan_fallback38.cu') { throw 'Unexpected FusedZ0 source tree scope' }
+          $hashes = @{
+            'kernels/ada_scan32_kernel.inc'='6bbd352f62733748f384256e2a42f0349c5f2c8c9c49d47d1b551e3ec21c67f4'
+            'kernels/ada_v38_release.cuh'='53847842971449790c96ea1ee55e6093b91d8074990d41cb12babf72cddb54cb'
+            'kernels/ada_v79_pairs.cuh'='c0610ccbb2b13c2588e04cc93c9bf725a02e5ddd6a3db40be8dbd56b1ed1a3b1'
+            'kernels/scan_fallback38.cu'='fea2b69d52b057827f17ed5cc8ced1139780f3964456a88d85b500f733769bbf'
+          }
+          foreach ($path in $hashes.Keys) {
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hashes[$path]) { throw "Wrong FusedZ0 source: $path" }
+          }
+          Write-Output "ADA1010_SOURCE_PASS tree=$after"
       - name: Compile Windows exact RTZ plus unchanged V82 numerical reference
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
@@ -2131,30 +2226,30 @@ jobs:
           assert base and set(base)<set(new) and all(new[s]==v for s,v in base.items()),"Changed original executable GPU sections"
           only=set(new)-set(base)
           packs={
-              ".text._Z8tri_packILi1600ELb1EEvPKhPh":"f471c2af42a26d3fdc5697d5c9a86fca868290d357ede9a4fb849e1a8dad8f4b",
-              ".text._Z8tri_packILi10240ELb1EEvPKhPh":"75f96afc2ed7f053d9185512abc65e205c2f19f047beb1189791ee43e1d32cbc"}
+              ".text._Z8tri_packILi1600ELb1EEvPKhPh":"8018ba1a2edaff5de23229eb8c68fbca3de252ed7c2088aae68f6bd43a2f48f1",
+              ".text._Z8tri_packILi10240ELb1EEvPKhPh":"7eac3a55c3ce913cf7bed14064d9d70b9b247e67dbb4316a8275af429b818f73"}
           assert len(only)==3 and set(packs)<=only,only
           for name, digest in packs.items():
               blob,nregs=new[name]
-              assert sha(blob)==digest and nregs==36 and stats_nomove_local(blob)==0, name
+              assert sha(blob)==digest and nregs==35 and stats_nomove_local(blob)==0, name
           a=(only-set(packs)).pop()
           candidates=[n for n in base if n.startswith(".text._Z14ada_scan32_v79") and "ELi63EEv" in n]
           assert len(candidates)==1 and a==candidates[0].replace("ELi63EEv","ELi319EEv"),(a,candidates)
           raw0,reg0=base[candidates[0]];raw1,reg1=new[a]
           assert sha(raw0)=="ce460ddab8195f6362866f068b73c79a18d30f4ad4ed9acae8898e331f326bd0"
-          assert sha(raw1)=="4ce1e65fe333b67866258a7956e5266693c02108b3a8c57b54b9d3b076039eef"
+          assert sha(raw1)=="0f09e6ffb2e7104643757ce65c514f508273c3dc5e6ac358782defb4728aa47a"
           st0,st1=stats(raw0),stats(raw1)
-          assert reg0==reg1==80 and st0=={"all_sites":3056,"k32_sites":1808,"branches":51,"local":0,"tensor":[20,8,28]} and st1=={"all_sites":2304,"k32_sites":1062,"branches":17,"local":0,"tensor":[12,8,20]},(reg0,reg1,st0,st1)
+          assert reg0==reg1==80 and st0=={"all_sites":3056,"k32_sites":1808,"branches":51,"local":0,"tensor":[20,8,28]} and st1=={"all_sites":2256,"k32_sites":1010,"branches":17,"local":0,"tensor":[12,8,20]},(reg0,reg1,st0,st1)
           log=P("build/audit/rtz-fallback-ptxas.txt").read_text(encoding="utf-8-sig",errors="strict")
-          match=re.search(r"Function properties for .*ELi319EEv[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used 80 registers[^\r\n]*23040 bytes smem",log)
-          assert match,"No exact 80-reg/23040-byte/zero-spill Windows ptxas evidence"
+          match=re.search(r"Function properties for .*ELi319EEv[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used 80 registers[^\r\n]*22528 bytes smem",log)
+          assert match,"No exact 80-reg/22528-byte/zero-spill Windows ptxas evidence"
           for name in packs:
-              assert re.search(r"Function properties for "+re.escape(name.removeprefix(".text."))+r"[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used 36 registers",log),name
+              assert re.search(r"Function properties for "+re.escape(name.removeprefix(".text."))+r"[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used 35 registers",log),name
           identity={"dll_sha256":sha(fresh.read_bytes()),"original_v82_text":sha(raw0),"candidate_text":sha(raw1),"unchanged_device_symbols":len(base),"new_packers":packs,"baseline":st0,"candidate":st1,"runtime_gpu":"not run by CI"}
           P("build/audit/rtz-final.json").write_text(json.dumps(identity,indent=2),encoding="utf-8")
           disasm=run("cuobjdump","--dump-sass","--function",a.removeprefix(".text."),str(fresh))
           assert "ELi319EEv" in disasm and "IMMA" in disasm
-          P("build/audit/ada1062-arm319.sass").write_text(disasm,encoding="utf-8")
+          P("build/audit/ada1010-arm319.sass").write_text(disasm,encoding="utf-8")
           print("V82_RTZ_NATIVE PASS",json.dumps(identity,sort_keys=True))
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -2163,7 +2258,7 @@ jobs:
           $file=(Resolve-Path 'build/v91/dist/A3-RTZ/fp8-payload.dll').Path
           $bytes=[IO.File]::ReadAllBytes($file)
           $strings=[Text.Encoding]::ASCII.GetString($bytes)
-          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-Z0-1062 v82_native=4ce1e65fe333b67866258a7956e5266693c02108b3a8c57b54b9d3b076039eef','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
+          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-1010 v82_native=0f09e6ffb2e7104643757ce65c514f508273c3dc5e6ac358782defb4728aa47a','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
             if (!$strings.Contains($tag)) { throw "Missing RTZ route marker $tag" }
           }
           foreach ($tag in @('[ADA_V75_ABBA]','[ADA_V82_ABBA]','[ADA_V83_Q_WINDOW]','[ADA_SAMPLE_ABBA_BEGIN]','[ADA_V97_POPC_')) {
@@ -2189,17 +2284,17 @@ jobs:
           Write-Output "A5_EARLYQ_DLL_SEAL tree=$env:A5_EARLYQ_TREE rtz_tree=$env:V82_RTZ_TREE sha256=$hash loader=PASS real_gpu=NOT_RUN"
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-FusedZ0-1062-Windows-DLL
+          name: Pearl-Ada-R240-1010-Windows-DLL
           path: frozen/build/v91/dist/A3-RTZ/fp8-payload.dll
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-FusedZ0-1062-Windows-Assembly-Audit
+          name: Pearl-Ada-R240-1010-Windows-Assembly-Audit
           path: |
             frozen/build/audit/rtz-final.json
             frozen/build/audit/rtz-fallback-ptxas.txt
             frozen/build/audit/cuda-version.txt
-            frozen/build/audit/ada1062-arm319.sass
+            frozen/build/audit/ada1010-arm319.sass
           if-no-files-found: error
           retention-days: 1
