@@ -1,13 +1,13 @@
-name: Ada R240 709 Windows DLL
+name: Ada R240 QEarly F Windows DLL
 'on':
   push:
-    branches: [ada-r240-709-dll-win1]
+    branches: [ada-r240-qearly-f-dll-win1]
     paths: ['.github/workflows/ada-v82-rtz-dll-win1.yml']
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: ada-r240-709-dll-win1
+  group: ada-r240-qearly-f-dll-win1
   cancel-in-progress: false
 env:
   V83_PUBLIC_COMMIT: 'f79aabb6133ba2794b54e2a35002a9ffd68112fb'
@@ -32,7 +32,7 @@ jobs:
   payload:
     runs-on: windows-2022
     timeout-minutes: 55
-    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-r240-709-dll-win1' && github.run_attempt == '1' }}
+    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-r240-qearly-f-dll-win1' && github.run_attempt == '1' }}
     defaults:
       run:
         shell: pwsh
@@ -44,19 +44,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: frozen
-          fetch-depth: 24
+          fetch-depth: 28
           persist-credentials: false
       - name: Verify both public parents and sealed V80, V81, V82 and V83 trees
         run: |
           $ErrorActionPreference = 'Stop'
           $head = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Wrong clean workflow checkout' }
-          $first709=git rev-parse 'HEAD^1'
-          if ($LASTEXITCODE -ne 0 -or $first709 -ne '14e3174f513bfe25074cf92321922564647b45da' -or (@(git diff --name-only $first709 $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Wrong 709 checkout-depth retry scope' }
+          $green709=git rev-parse 'HEAD^1'
+          if ($LASTEXITCODE -ne 0 -or $green709 -ne '3c88de8a9569495e5939b16f7517d91932f35f01' -or (@(git diff --name-only $green709 $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml,ci/ada/r240-qearly-f-gpu.patch.gz.b64') { throw 'QF scope' }
+          $first709=git rev-parse "$green709^1"
+          if ($LASTEXITCODE -ne 0 -or $first709 -ne '14e3174f513bfe25074cf92321922564647b45da' -or (@(git diff --name-only $first709 $green709) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw '709 retry scope' }
           $r17=git rev-parse "$first709^1"
-          if ($LASTEXITCODE -ne 0 -or $r17 -ne '76752d43200a42011bddcec9f30bcead45b1defb' -or (@(git diff --name-only $r17 $first709) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml,ci/ada/r240-709-gpu.patch.gz.b64') { throw 'Unexpected 709 CI scope' }
+          if ($LASTEXITCODE -ne 0 -or $r17 -ne '76752d43200a42011bddcec9f30bcead45b1defb' -or (@(git diff --name-only $r17 $first709) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml,ci/ada/r240-709-gpu.patch.gz.b64') { throw '709 scope' }
           $jfs=git rev-parse "$r17^1"
-          if ($LASTEXITCODE -ne 0 -or $jfs -ne '448252f9f75e42126248ce11a9dcea0824d7b08e' -or (@(git diff --name-only $jfs $r17) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml,ci/ada/r240-k2-fold13-gpu.patch.gz.b64') { throw 'Unexpected K2 workflow/payload scope' }
+          if ($LASTEXITCODE -ne 0 -or $jfs -ne '448252f9f75e42126248ce11a9dcea0824d7b08e' -or (@(git diff --name-only $jfs $r17) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml,ci/ada/r240-k2-fold13-gpu.patch.gz.b64') { throw 'K2 scope' }
           $firstRetry = git rev-parse "$jfs^1"
           if ($LASTEXITCODE -ne 0 -or $firstRetry -ne '7aa3857a44dd53d826677fd02dee66ae932a6b77' -or (@(git diff --name-only $firstRetry $jfs) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Wrong JFS function-scope portability provenance' }
           $firstBuild = git rev-parse "$firstRetry^1"
@@ -1047,8 +1049,6 @@ jobs:
           foreach ($path in $pins.Keys) {
             if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$path]) { throw "Wrong JFS source: $path" }
           }
-          # MSVC rejects the captured maxm in this lambda's static_assert.
-          # Keep the same assertion, just put it in the enclosing scope.
           $name='kernels/scan_driver38.cu'
           $file=(Resolve-Path $name).Path
           $src=[IO.File]::ReadAllText($file)
@@ -1064,19 +1064,19 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or (@(git diff --name-only $after $winTree) -join ',') -ne $name) { throw 'More than assertion moved in portability retry' }
           "R240_JFS_GPU_TREE=$winTree" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $srcPatch = @(git show "${env:GITHUB_SHA}:ci/ada/r240-k2-fold13-gpu.patch.gz.b64")
-          if ($LASTEXITCODE -ne 0 -or !$srcPatch) { throw 'Missing reviewed K2 Fold13 CUDA patch' }
+          if ($LASTEXITCODE -ne 0 -or !$srcPatch) { throw 'K2 patch missing' }
           $buf=[IO.MemoryStream]::new([Convert]::FromBase64String(($srcPatch -join '')))
           $gzip=[IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
           $overlayPatch=Join-Path $env:RUNNER_TEMP 'k2-fold13-gpu.patch'
           $out=[IO.File]::Create($overlayPatch)
           try { $gzip.CopyTo($out) } finally { $out.Dispose(); $gzip.Dispose(); $buf.Dispose() }
-          if ((Get-FileHash $overlayPatch -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c02cc15cfec9f6ef405c0872495dffe4e55bedb5cf8cc0bbac262abe85d0ca0c') { throw 'Wrong reviewed K2 Fold13 CUDA patch bytes' }
+          if ((Get-FileHash $overlayPatch -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c02cc15cfec9f6ef405c0872495dffe4e55bedb5cf8cc0bbac262abe85d0ca0c') { throw 'K2 CUDA SHA' }
           git apply --check --index $overlayPatch
-          if ($LASTEXITCODE -ne 0) { throw 'K2 CUDA preflight failed on Windows port' }
+          if ($LASTEXITCODE -ne 0) { throw 'K2 CUDA preflight' }
           git apply --index $overlayPatch
           if ($LASTEXITCODE -ne 0) { throw 'K2 CUDA overlay failed' }
           $afterK2=git write-tree
-          if ($LASTEXITCODE -ne 0 -or (@(git diff --name-only $winTree $afterK2) -join ',') -ne 'kernels/ada_scan32_kernel.inc,kernels/ada_v38_release.cuh,kernels/scan_driver38.cu,kernels/scan_host_api.cuh') { throw 'Unexpected K2 CUDA source scope' }
+          if ($LASTEXITCODE -ne 0 -or (@(git diff --name-only $winTree $afterK2) -join ',') -ne 'kernels/ada_scan32_kernel.inc,kernels/ada_v38_release.cuh,kernels/scan_driver38.cu,kernels/scan_host_api.cuh') { throw 'K2 CUDA scope' }
           $pins=@{
             'kernels/ada_scan32_kernel.inc'='c08db83e7c5d4a2d63a3bb624239df0b7c296f7ec6335c0be3bef4795aec5dca'
             'kernels/ada_v38_release.cuh'='15431de097b67fa3d38d6a44a78ebfdfe1fb065761c2f033d0b57914c168dceb'
@@ -1094,13 +1094,13 @@ jobs:
           $patch=Join-Path $env:RUNNER_TEMP 'r240-709-gpu.patch'
           $f=[IO.File]::Create($patch)
           try {$g.CopyTo($f)} finally {$f.Dispose();$g.Dispose();$s.Dispose()}
-          if ((Get-FileHash $patch -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a6b27ef303a244605aaf407d1d228fb00969fca2a8d40223241a978eb798301a') { throw 'Wrong 709 CUDA bytes' }
+          if ((Get-FileHash $patch -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a6b27ef303a244605aaf407d1d228fb00969fca2a8d40223241a978eb798301a') { throw '709 CUDA SHA' }
           git apply --check --index $patch
           if ($LASTEXITCODE -ne 0) { throw '709 GPU preflight failed' }
           git apply --index $patch
           if ($LASTEXITCODE -ne 0) { throw '709 GPU overlay failed' }
           $tree709=git write-tree
-          if ($LASTEXITCODE -ne 0 -or (@(git diff --name-only $afterK2 $tree709) -join ',') -ne 'kernels/ada_scan32_kernel.inc,kernels/ada_v38_release.cuh,kernels/ada_v79_pairs.cuh') { throw 'Wrong 709 GPU scope' }
+          if ($LASTEXITCODE -ne 0 -or (@(git diff --name-only $afterK2 $tree709) -join ',') -ne 'kernels/ada_scan32_kernel.inc,kernels/ada_v38_release.cuh,kernels/ada_v79_pairs.cuh') { throw '709 GPU scope' }
           $pins=@{
             'kernels/ada_scan32_kernel.inc'='1a5bb412e2b49f774216b1e1cb4ff18f44480d68c2203afd0cf41ebbbf92692f'
             'kernels/ada_v38_release.cuh'='280d272ab5077e6ba05dfd8a1e66188599d153d146577a74fbded5cc5f63c784'
@@ -1108,6 +1108,22 @@ jobs:
           }
           foreach ($n in $pins.Keys) { if ((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]) { throw "Wrong CUDA source: $n" } }
           "R240_709_GPU_TREE=$tree709" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $contents=@(git show "${env:GITHUB_SHA}:ci/ada/r240-qearly-f-gpu.patch.gz.b64")
+          if ($LASTEXITCODE -ne 0 -or !$contents) { throw 'QF patch missing' }
+          $s=[IO.MemoryStream]::new([Convert]::FromBase64String(($contents -join '')))
+          $g=[IO.Compression.GZipStream]::new($s,[IO.Compression.CompressionMode]::Decompress)
+          $p=Join-Path $env:RUNNER_TEMP 'r240-qearly-f-gpu.patch'
+          $f=[IO.File]::Create($p)
+          try {$g.CopyTo($f)} finally {$f.Dispose();$g.Dispose();$s.Dispose()}
+          if ((Get-FileHash $p).Hash.ToLowerInvariant() -ne '333a0bb05367827abb54e3e3904ae5f360fd2cc1fac44d29b53df4d0a22d99f3') { throw 'Wrong QEarly-F patch' }
+          git apply --check --index $p
+          if ($LASTEXITCODE -ne 0) { throw 'QEarly-F CUDA preflight' }
+          git apply --index $p
+          if ($LASTEXITCODE -ne 0) { throw 'QEarly-F CUDA apply' }
+          $qf=git write-tree
+          if ($LASTEXITCODE -ne 0 -or (@(git diff --name-only $tree709 $qf) -join ',') -ne 'kernels/scan_driver38.cu') { throw 'Wrong QEarly-F source scope' }
+          if ((Get-FileHash 'kernels/scan_driver38.cu').Hash.ToLowerInvariant() -ne '6a606f3a096cd66ae60a16b71445a0755fadafcfdb51b3d14fe814b68e75767c') { throw 'QF driver SHA' }
+          "R240_QF_GPU_TREE=$qf" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $PSNativeCommandUseErrorActionPreference = $false
           $opt=@('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1')
           & nvcc @opt -c kernels/scan_driver38.cu -o build/v91/jfs-driver.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/jfs-driver-ptxas.txt
@@ -1183,8 +1199,8 @@ jobs:
               ".text._Z8tri_packILi1600ELb1EEvPKhPh":"91179e1139c0d163aea1dcfc781c345643a8b91ef429625b3f20163af95455c9",
               ".text._Z8tri_packILi10240ELb1EEvPKhPh":"3f909afa80883a086a684e760903e8ed9665c6f7472f86f046c5bf29537ba3de"}
           next_arms={
-              ".text._ZN9next_rank4packEPKhS1_Ph":("0b3b2d95e8036ad1350e08dd2325d0d6e1268b17995dc72acf6209c64fbbc29b",10),
-              ".text._ZN9next_rank7quant32EPKhS1_PKjPh":("d1525114f3b330e21dca716eb02b08896842d7f649f1b3aa5ab4ff382fb15614",32)}
+              ".text._ZN9next_rank4packEPKhS1_Ph":("4ac3d8fe81d022fd653c4bfd741209c3e4fcbfb4654f6456b6266103ff3c5e1e",10),
+              ".text._ZN9next_rank7quant32EPKhS1_PKjPh":("130af9f2bb1c01b1ae5b37ad4118caa93b897b9a5d43902fd640ecba2c7ccacd",32)}
           assert len(only)==5 and set(packs)|set(next_arms)<=only,only
           for name,(digest,regs) in next_arms.items():
               blob,nregs=new[name]
@@ -1242,16 +1258,16 @@ jobs:
           $hash=(Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
           $record=Get-Content -Raw build/audit/rtz-final.json | ConvertFrom-Json
           if ($hash -ne $record.dll_sha256 -or (@(Get-ChildItem build/v91/dist/A3-RTZ -Force).Name -join ',') -ne 'fp8-payload.dll') { throw 'DLL changed after final inspection or unexpected file in release directory' }
-          Write-Output "R240_709_DLL_SEAL tree=$env:R240_709_GPU_TREE rtz_tree=$env:V82_RTZ_TREE sha256=$hash loader=PASS real_gpu=NOT_RUN"
+          Write-Output "R240_QF_DLL_SEAL tree=$env:R240_QF_GPU_TREE rtz_tree=$env:V82_RTZ_TREE sha256=$hash loader=PASS real_gpu=NOT_RUN"
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-R240-709-Windows-DLL
+          name: Pearl-Ada-R240-QEarly-F-Windows-DLL
           path: frozen/build/v91/dist/A3-RTZ/fp8-payload.dll
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-R240-709-Windows-Assembly-Audit
+          name: Pearl-Ada-R240-QEarly-F-Windows-Assembly-Audit
           path: |
             frozen/build/audit/rtz-final.json
             frozen/build/audit/rtz-fallback-ptxas.txt
