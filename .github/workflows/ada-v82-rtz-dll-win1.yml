@@ -44,15 +44,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: frozen
-          fetch-depth: 20
+          fetch-depth: 24
           persist-credentials: false
       - name: Verify both public parents and sealed V80, V81, V82 and V83 trees
         run: |
           $ErrorActionPreference = 'Stop'
           $head = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Wrong clean workflow checkout' }
-          $r17=git rev-parse 'HEAD^1'
-          if ($LASTEXITCODE -ne 0 -or $r17 -ne '76752d43200a42011bddcec9f30bcead45b1defb' -or (@(git diff --name-only $r17 $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml,ci/ada/r240-709-gpu.patch.gz.b64') { throw 'Unexpected 709 CI scope' }
+          $first709=git rev-parse 'HEAD^1'
+          if ($LASTEXITCODE -ne 0 -or $first709 -ne '14e3174f513bfe25074cf92321922564647b45da' -or (@(git diff --name-only $first709 $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Wrong 709 checkout-depth retry scope' }
+          $r17=git rev-parse "$first709^1"
+          if ($LASTEXITCODE -ne 0 -or $r17 -ne '76752d43200a42011bddcec9f30bcead45b1defb' -or (@(git diff --name-only $r17 $first709) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml,ci/ada/r240-709-gpu.patch.gz.b64') { throw 'Unexpected 709 CI scope' }
           $jfs=git rev-parse "$r17^1"
           if ($LASTEXITCODE -ne 0 -or $jfs -ne '448252f9f75e42126248ce11a9dcea0824d7b08e' -or (@(git diff --name-only $jfs $r17) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml,ci/ada/r240-k2-fold13-gpu.patch.gz.b64') { throw 'Unexpected K2 workflow/payload scope' }
           $firstRetry = git rev-parse "$jfs^1"
