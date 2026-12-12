@@ -51,7 +51,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $head = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Wrong clean workflow checkout' }
-          $firstBuild = git rev-parse 'HEAD^1'
+          $firstRetry = git rev-parse 'HEAD^1'
+          if ($LASTEXITCODE -ne 0 -or $firstRetry -ne '7aa3857a44dd53d826677fd02dee66ae932a6b77' -or (@(git diff --name-only $firstRetry $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Wrong JFS function-scope portability provenance' }
+          $firstBuild = git rev-parse "$firstRetry^1"
           if ($LASTEXITCODE -ne 0 -or $firstBuild -ne '45769b28e7016a0f15b65599bb9126687b94cb63' -or (@(git diff --name-only $firstBuild $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Wrong JFS portability retry provenance' }
           $overlay = git rev-parse "$firstBuild^1"
           if ($LASTEXITCODE -ne 0 -or $overlay -ne '89af2aac5218dccc858d0adc7f5974089fd2157d') { throw 'Wrong reviewed JFS patch commit' }
@@ -1046,10 +1048,10 @@ jobs:
           $src=[IO.File]::ReadAllText($file)
           $lf=[char]10
           $statement='                static_assert(next_rank::stride*3<=maxm*32*5);'+$lf
-          $anchor='        auto produce_noise=[&](){'+$lf
+          $anchor='    const int maxm=10240,n=4096;'+$lf
           if ([regex]::Matches($src,[regex]::Escape($statement)).Count -ne 1 -or [regex]::Matches($src,[regex]::Escape($anchor)).Count -ne 1) { throw 'MSVC assertion scope preimage mismatch' }
-          [IO.File]::WriteAllText($file,$src.Replace($statement,'').Replace($anchor,('        static_assert(next_rank::stride*3<=maxm*32*5);'+$lf+$anchor)),[Text.UTF8Encoding]::new($false))
-          if ((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '946b5e160da1eb7cc409776efa8bcc99c5fe63b1327c472d27ebff20994c49a2') { throw 'Wrong MSVC assertion-only source' }
+          [IO.File]::WriteAllText($file,$src.Replace($statement,'').Replace($anchor,($anchor+'    static_assert(next_rank::stride*3<=maxm*32*5);'+$lf)),[Text.UTF8Encoding]::new($false))
+          if ((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9987d7d5f1c12af06241f3d0c895213094f5abf00881f6553dc1c4593a20f32e') { throw 'Wrong MSVC assertion-only source' }
           git add -- $name
           if ($LASTEXITCODE -ne 0) { throw 'Unable to stage MSVC-only source' }
           $winTree=git write-tree
