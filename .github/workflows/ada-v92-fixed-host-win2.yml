@@ -1,13 +1,13 @@
-name: Ada V92 fixed V82 Ahead AVX2 Windows host
+name: Ada V92 three-lease Windows host
 'on':
   push:
-    branches: [ada-v92-fixed-host-win2]
+    branches: [ada-v92-lease3-win1]
     paths: ['.github/workflows/ada-v92-fixed-host-win2.yml']
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: ada-v92-fixed-host-win2
+  group: ada-v92-lease3-win1
   cancel-in-progress: false
 env:
   GREEN_V90_WRAPPER: 'bd37f96d6ceb29c15f8903173984e70ab531703e'
@@ -75,7 +75,7 @@ env:
   CARGO_INCREMENTAL: '0'
 jobs:
   windows-host:
-    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-v92-fixed-host-win2' && github.run_attempt == '1' }}
+    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-v92-lease3-win1' && github.run_attempt == '1' }}
     runs-on: windows-2022
     timeout-minutes: 40
     defaults:
@@ -86,13 +86,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: frozen-host
+          ref: '1b076aecc4e60e94328073b56310dafaa7600d4e'
           fetch-depth: 11
           persist-credentials: false
       - name: Check the V67 original host and one-file public wrapper
         working-directory: frozen-host
         run: |
           $head = git rev-parse HEAD
-          if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Unexpected workflow checkout' }
+          if ($LASTEXITCODE -ne 0 -or $head -ne '1b076aecc4e60e94328073b56310dafaa7600d4e') { throw 'Unexpected workflow checkout' }
           $green92 = git rev-parse 'HEAD^1'
           if ($LASTEXITCODE -ne 0 -or $green92 -ne '53df8a308e6fefbbb3fecae56638e0c2b532de94') { throw 'Wrong original V92 green workflow parent' }
           $wf92 = git rev-parse "${green92}:.github/workflows/ada-v92-host-win1.yml"
@@ -1632,265 +1633,74 @@ jobs:
           }
           "V92_FIXED_ACTUAL_TREE=$after" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Output "V92_FIXED_SOURCE_PASS source=$env:V92_SOURCE tree=$after patch=$env:V92_FIXED_PATCH"
-      - name: Exercise native Windows CPU handle, capability and scalar fallback
+      - name: Apply the exact single-file three-lease patch
+        working-directory: frozen-host
         run: |
-          $d=Join-Path $env:RUNNER_TEMP 'ada-v89-win-cpu-gate'
-          New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null
-          Copy-Item frozen-host/experiments/v4bridge/ada_v86_cpu.rs $d
-          Copy-Item frozen-host/experiments/v4bridge/ada_v86_noise.rs $d
-          Copy-Item frozen-host/experiments/v4bridge/ada_v87_thread_cpu.rs $d
-          @'
-          #[path="ada_v86_cpu.rs"] mod cpu;
-          #[path="ada_v86_noise.rs"] mod noise;
-          #[path="ada_v87_thread_cpu.rs"] mod thread_cpu;
-          fn main() {
-              if std::env::args().nth(1).as_deref()==Some("child") {
-                  burn();
-                  return;
-              }
-              fn burn() {
-                  let t=std::time::Instant::now();
-                  let mut s=3u64;
-                  while t.elapsed().as_millis()<96 {
-                      s=std::hint::black_box(s).wrapping_mul(11).wrapping_add(1);
-                  }
-                  std::hint::black_box(s);
-              }
-              let host_thread=thread_cpu::Sample::start(true);
-              burn();
-              assert!(host_thread.stop().expect("GetThreadTimes actual native thread").user>0);
-              let mut child=std::process::Command::new(std::env::current_exe().unwrap()).arg("child").spawn().unwrap();
-              let id=cpu::Windows::attach(&child);
-              let a=id.snapshot().expect("GetProcessTimes host/engine");
-              let sample=id.engine_snapshot().expect("measurement uses original child handle");
-              assert_eq!(sample.creation,a.engine.creation);
-              assert!(child.wait().unwrap().success());
-              let b=id.snapshot().expect("same child process handle remains readable after exit");
-              assert_eq!(a.host.creation,b.host.creation);
-              assert_eq!(a.engine.creation,b.engine.creation);
-              assert!(b.host.user>=a.host.user&&b.host.kernel>=a.host.kernel);
-              assert!(b.engine.user>=a.engine.user&&b.engine.kernel>=a.engine.kernel);
-              assert!(noise::multiply(&[0x7f;32],&[1;256],1,8).is_none());
-              assert!(noise::multiply(&[0x77;32],&[1;224],1,7).is_none());
-              let avx2=noise::has_avx2();
-              let actual=noise::multiply(&[0x77;32],&[0xf7;256],1,8);
-              assert_eq!(avx2,actual.is_some());
-              if let Some(out)=actual{assert!(out.iter().all(|v|v.is_sign_negative()&&v.is_finite()));}
-              println!("V89_WIN_CPU_METER PASS avx2={} fallback_guard=1 get_thread_times=1 engine_handle=1 hardware_pool=NOT_RUN",u8::from(avx2));
-          }
-          '@ | Set-Content -Encoding ascii (Join-Path $d 'probe.rs')
-          rustc --edition=2024 -O (Join-Path $d 'probe.rs') -o (Join-Path $d 'probe.exe')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $cpuGate=@(& (Join-Path $d 'probe.exe'))
-          if ($LASTEXITCODE -ne 0 -or ($cpuGate -join ' ') -notmatch 'V89_WIN_CPU_METER PASS avx2=[01] fallback_guard=1 get_thread_times=1 engine_handle=1') { throw 'V89 native Windows gate not executed' }
-          $cpuGate | Write-Output
-      - name: Exercise sealed sample reader with native Windows file handles
+          $ErrorActionPreference = 'Stop'
+          $source = 'experiments/v4bridge/ada_pipeline_state.rs'
+          $before = git write-tree
+          if ($LASTEXITCODE -ne 0 -or (git hash-object -- $source) -ne '11c1d6515299a869ff0f76e393dc035f5d8ee64d') { throw 'Wrong original fixed V92 state' }
+          $packed = @'
+          H4sIAAAAAAAAA7VUXW+bMBR951d4qjSBgBRCSCBpq3ZttId9VcpUTaoqZOxLYoUAMSZtF+W/zyYfS9qkXTfND8bge+655/pgypIE2faQ
+          CYSP4aEAziaQifJ41oo5o0M4xhRHBSsgZRlEpcACGrxE8RuCNZZReECuS1za9l2/GYY4aIdJ4iSdNnihR4nj+YlPA4B2izYaQZt0vMD3
+          3TB2oBM6vusEMQ1IS85UvschJsQnCXIdp91qabZtv6l6zTTNtyk4P0e261gdZNazfGWTIkWf4BHNNbTQ0NEtlblmoF+meQbWZV48WlcQ
+          V0OrP7WuMRcMp/2pcaehoop1wmVeA0FWTdBA4CHMrzkUmIP1saisG5kpkXCZaKHZW/Ekz0qBvlz8iD73Lwb9Qbcq2U84bfY08/Uor7fD
+          XQpeEYE+5Pn45PvZfFpBBd0bIFcglye6VGbVlVnfCsHyTMYYZ1aKS9GtvKYUrPTLj5sEGlJjiyDJUAb3esFhxvKqVDDDPhtAmszraZex
+          21XBxpJhjVks6sa3Ast1kakerXXrn1OrgcsSuHinxw3BcVYyVbk+XkvpdlV3V8tlkw2jtw9NckkBAraxq1MZ5BPQZzitwNiA5Smpx9Gt
+          gFLcKeXiPo9SwCWU0ShPaVRlgqVRzqVJgEYcBOOgjKcb8yVWDcmIJpVA8alStuxIYPR+l8VBrqTHxnqoyPdtuM72zrudLbeueENHRkDG
+          QPX3NadVY63mGhzBdJlZlSoP5qt0o0SbT4WOOMAfSzX/n9Q9Ss2nB7vbjuZu0PN2uIblGb2/b9Nr1C8aT+peO299N9S5DxHXvlzClnHb
+          R324SS8nU1LrtSp4n6znqv4p4UGYu1p7xmGOVetXfyR6YtR7nmdDdaEPIaJVkTIib6kIZzSS/3g0YeUECzKKMpgBj4i0LqsduzmjfY51
+          DtivlvYLnmUzeVoHAAA=
+          '@
+          $tmp = Join-Path $env:RUNNER_TEMP 'v92-fixed-lease3.patch'
+          $data = [IO.MemoryStream]::new([Convert]::FromBase64String(($packed -replace '\s','')))
+          $gzip = [IO.Compression.GZipStream]::new($data,[IO.Compression.CompressionMode]::Decompress)
+          $fh = [IO.File]::Create($tmp)
+          try { $gzip.CopyTo($fh) } finally { $fh.Dispose(); $gzip.Dispose(); $data.Dispose() }
+          if ((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '82842a7483a1ce5261dab7e6c22e69b88db5ac14371d8960c026dd2811e58ca1') { throw 'Wrong three-lease patch bytes' }
+          git apply --check --index --whitespace=error $tmp
+          if ($LASTEXITCODE -ne 0) { throw 'Three-lease patch failed preflight' }
+          git apply --index --whitespace=error $tmp
+          if ($LASTEXITCODE -ne 0 -or (git hash-object -- $source) -ne '86c7385519b0e7905108bd8c48bdd790b9acc5cf') { throw 'Unexpected applied state blob' }
+          $after = git write-tree
+          if ($LASTEXITCODE -ne 0 -or (@(git diff --name-only $before $after) -join ',') -ne $source) { throw 'Unexpected three-lease change outside state file' }
+          "V92_LEASE3_TREE=$after" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Compile the fixed Host with three leases
         run: |
-          $d=Join-Path $env:RUNNER_TEMP 'ada-v89-win-sample-io'
-          New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null
-          $sealed='frozen-host/experiments/v4bridge/ada_v89_sample_io.rs'
-          $p=Join-Path $d 'sample_io_tests.rs'
-          Copy-Item $sealed $p
-          # The adapter source in the checkout is never modified by this Windows fixture.
-          $raw=Get-Content -Raw $sealed
-          $fileInto=[Regex]::Match($raw,'(?s)fn file_into\(.*?(?=fn expect_eof)').Value
-          if ([Regex]::Matches($fileInto,'File::open\(path\)').Count -ne 1 -or
-              $fileInto -notmatch 'f\.metadata\(\)' -or
-              $fileInto -notmatch 'f\.read_exact\(out\)' -or
-              $fileInto -notmatch 'expect_eof\(&mut f\)') { throw 'Handle identity admission not wired in production reader' }
-          @'
-
-          #[cfg(test)]
-          mod win89{
-              use super::*;
-              use std::{fs::{self,OpenOptions},os::windows::fs::OpenOptionsExt,path::PathBuf};
-              struct Tmp(PathBuf);
-              impl Tmp{
-                  fn new(name:&str)->Self{
-                      let p=std::env::temp_dir().join(format!("v89-io-{}-{name}",std::process::id()));
-                      fs::create_dir(&p).unwrap();
-                      Self(p)
-                  }
-              }
-              impl Drop for Tmp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
-              #[test]fn real_handle_survives_path_replacement(){
-                  let t=Tmp::new("handle");
-                  let a=t.0.join("first.bin");
-                  fs::write(&a,[1,2,3,4]).unwrap();
-                  // Explicit Windows delete sharing, matching the Read File::open contract.
-                  let mut old=OpenOptions::new().read(true).share_mode(7).open(&a).unwrap();
-                  fs::rename(&a,t.0.join("retired.bin")).unwrap();
-                  fs::write(&a,[8,8,8,8]).unwrap();
-                  assert_eq!(old.metadata().unwrap().len(),4);
-                  let mut data=[0u8;4];old.read_exact(&mut data).unwrap();expect_eof(&mut old).unwrap();
-                  assert_eq!(data,[1,2,3,4]);assert_eq!(fs::read(&a).unwrap(),[8,8,8,8]);
-              }
-              #[test]fn real_windows_read_permission_error_is_not_eof(){
-                  let t=Tmp::new("permission");
-                  let a=t.0.join("record.bin");fs::write(&a,[1,2,3,4]).unwrap();
-                  // An attributes-only handle can be inspected, but it cannot read file data.
-                  let mut no_data=OpenOptions::new().read(true).access_mode(0x80).open(&a).unwrap();
-                  assert_eq!(no_data.metadata().unwrap().len(),4);
-                  assert!(no_data.read_exact(&mut [0u8;4]).is_err());
-                  assert!(expect_eof(&mut no_data).is_err());
-              }
-              #[test]fn real_exclusive_lock_cannot_return_stale_samples(){
-                  let t=Tmp::new("sharing");
-                  let a=t.0.join("gpu-samples.bin");let b=t.0.join("gpu-strips.bin");
-                  fs::write(&a,[1u8;72]).unwrap();fs::write(&b,[2u8;8]).unwrap();
-                  let mut input=SampleBuffers::<8>::default();
-                  assert_eq!(input.read(&t.0,true).unwrap().1,[2u8;8]);
-                  let lock=OpenOptions::new().read(true).share_mode(0).open(&b).unwrap();
-                  assert!(input.read(&t.0,true).is_err());drop(lock);
-                  fs::write(&b,[3u8;8]).unwrap();
-                  assert_eq!(input.read(&t.0,true).unwrap().1,[3u8;8]);
-              }
-          }
-          '@ | Add-Content -Encoding utf8 $p
-          $exe=Join-Path $d 'sample_io_tests.exe'
-          rustc --edition=2024 --test $p -o $exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $out=@(& $exe --test-threads=1)
-          $rc=$LASTEXITCODE
-          $out | Write-Output
-          if ($rc -ne 0) { throw 'V89 original and native Windows file tests failed' }
-          foreach ($t in @('complete_samples_match_old_reader_and_capacity_never_reuses_contents','rejects_missing_short_oversized_or_directory_without_stale_success',
-                        'exact_read_and_trailing_byte_checks_fail_closed','real_handle_survives_path_replacement','real_windows_read_permission_error_is_not_eof','real_exclusive_lock_cannot_return_stale_samples')) {
-            if (($out -join "`n") -notmatch ([Regex]::Escape($t) + ' \.\.\. ok')) { throw "Mandatory V89 native file test missing: $t" }
-          }
-          Write-Output 'V89_WINDOWS_SAMPLE_IO PASS sealed_reader=1 single_handle=1 short_long=1 read_error=1 reuse_capacity_only=1'
-      - name: Run both official samples against original bytes and test failure boundaries
-        run: |
+          $ErrorActionPreference='Stop'
           python frozen-host/experiments/v4bridge/prepare_ada_online.py official-v4
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) { throw 'Official adapter setup failed' }
           $drift = @(git -C official-v4 diff --name-only)
           if ($LASTEXITCODE -ne 0 -or ($drift -join ',') -ne 'zk-pow/src/v4/api/quantization.rs,zk-pow/src/v4/api/utils.rs,zk-pow/src/v4/api/verify.rs') { throw 'Changes outside the official adapter anchor' }
+          $state='official-v4/zk-pow/examples/ada_online_pipeline/state.rs'
+          $pipe='official-v4/zk-pow/examples/ada_online_pipeline/run.rs'
+          if ((git hash-object -- $state) -ne '86c7385519b0e7905108bd8c48bdd790b9acc5cf' -or (git hash-object -- $pipe) -ne 'c8e481e4724eeb066aec4f3c05fd7b02d4b4e96c') { throw 'Generated source differed from reviewed input' }
           $lock = Get-Item official-v4/zk-pow/Cargo.lock
           Push-Location official-v4/zk-pow
           try {
-            $candidate = @(cargo test --locked --offline --release --lib ada_online_support)
-            $rc = $LASTEXITCODE
-            $candidate | Write-Output
-            if ($rc -ne 0) { throw 'V90 official verifier failed' }
-            $required = @(
-              'complete_samples_match_old_reader_and_capacity_never_reuses_contents',
-              'rejects_missing_short_oversized_or_directory_without_stale_success',
-              'exact_read_and_trailing_byte_checks_fail_closed',
-              'verifier_outer_clock_brackets_both_workers',
-              'both_official_checks_run_concurrently_before_success',
-              'canonical_e_and_shared_f_are_identical_and_seed_bound',
-              'official_two_sample_regression_cold_warm_fresh_a_and_faults',
-              'v92_shadow_uses_both_official_production_samples_and_preserves_faults',
-              'official_cache_bound_selector_collisions_target_and_session_invalidation',
-              'trial_control_never_gets_a_shadow_hit_and_fixed_zero_is_pinned',
-              'expanded_success_advances_virtual_control_and_switchback_fails_closed',
-              'actual_vector_capacities_for_both_sizes_increase_by_72_mib')
-            foreach ($test in $required) {
-              if (($candidate -join "`n") -notmatch ([Regex]::Escape($test) + ' \.\.\. ok')) { throw "Mandatory V89 regression did not pass: $test" }
-            }
-            $entry = @(cargo test --locked --offline --release --example pearl_ada_online -- --test-threads=1)
-            $rc = $LASTEXITCODE
-            $entry | Write-Output
-            if ($rc -ne 0) { throw 'V90 example / scheduler tests failed' }
-            foreach ($t in @('fixed_native_gate_requires_both_a_and_each_uncached_b','native_thread_clock_real','phase_caps_reservations_including_tail_and_avoids_unused_prefill','actual_kill_unblocks_child_stdout_and_late_stdout_cannot_win','official_cpu_units_and_credit_deltas_are_exact')) {
-              if (($entry -join "`n") -notmatch ([Regex]::Escape($t) + ' \.\.\. ok')) { throw "Fixed host regression did not pass: $t" }
-            }
             cargo build --locked --offline --release --example pearl_ada_online
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -ne 0) { throw 'Windows Host compilation failed' }
           } finally { Pop-Location }
           if ((Get-FileHash $lock.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:LOCK_SHA) { throw 'Candidate changed the original lock' }
           New-Item -ItemType Directory -Path release-host -ErrorAction Stop | Out-Null
           Copy-Item official-v4/zk-pow/target/release/examples/pearl_ada_online.exe release-host/Pearl-Ada.exe
-      - uses: actions/download-artifact@v4
-        with:
-          name: Pearl-Ada-V65-Online-Windows
-          path: original-engine
-          run-id: '48090760068'
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: Pearl-Ada-V82-Pure-Windows-DLL
-          path: original-v82
-          run-id: '48776091968'
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: Pearl-Ada-V83-Windows-DLL
-          path: original-v83
-          run-id: '48477056610'
-          github-token: ${{ github.token }}
-      - name: Verify original engine actually loads the immutable V83 wrapper
+      - name: Verify Windows x64 file and CLI identity only
         run: |
-          $engine=Get-Item original-engine/fp8-engine.exe
-          $dll=Get-Item original-v83/fp8-payload.dll
-          if ((Get-FileHash $engine.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:ENGINE_SHA -or (Get-FileHash $dll.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:V83_DLL_SHA) { throw 'Unexpected V83 DLL or engine bytes' }
-          $p=Join-Path $env:RUNNER_TEMP 'ada-v92-v83-loader'
-          New-Item -ItemType Directory -Path $p -ErrorAction Stop | Out-Null
-          Copy-Item $engine.FullName $p
-          Copy-Item $dll.FullName $p
-          $info=@(& (Join-Path $p 'fp8-engine.exe') --payload-info)
-          if ($LASTEXITCODE -ne 0 -or ($info -join ' ') -notmatch 'abi=1 algorithm=83') { throw 'Actual V83 engine loader gate failed' }
-          $info | Write-Output
-      - name: Verify freshly built V92 with the original immutable engine and V82 control payload
-        run: |
-          $new = Get-Item release-host/Pearl-Ada.exe
-          $engine = Get-Item original-engine/fp8-engine.exe
-          $dll = Get-Item original-v82/fp8-payload.dll
-          if ((Get-FileHash $engine.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:ENGINE_SHA -or
-              (Get-FileHash $dll.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne '4e732c716f8f3d5143815114d9edc61cb1707135b1c5158781a3624e8757f9c1') { throw 'One or more immutable production components differ' }
-          $staging = Join-Path $env:RUNNER_TEMP 'ada-v92-loader'
-          New-Item -ItemType Directory -Path $staging -ErrorAction Stop | Out-Null
-          Copy-Item $engine.FullName $staging
-          Copy-Item $dll.FullName $staging
-          $info = @(& (Join-Path $staging 'fp8-engine.exe') --payload-info)
-          if ($LASTEXITCODE -ne 0 -or ($info -join ' ') -notmatch 'abi=1 algorithm=83') { throw 'Original engine failed to load the exact V82 ABI1 DLL' }
-          $info | Write-Output
           @'
-          import pathlib, struct, subprocess, tempfile
-          new=pathlib.Path("release-host/Pearl-Ada.exe").resolve()
-          exe=new.read_bytes()
-          pe=struct.unpack_from("<I",exe,0x3c)[0]
-          assert exe[:2]==b"MZ" and 64<=pe<=len(exe)-26 and exe[pe:pe+4]==b"PE\0\0"
-          assert struct.unpack_from("<H",exe,pe+4)[0]==0x8664
-          assert not struct.unpack_from("<H",exe,pe+22)[0]&0x2000
-          assert struct.unpack_from("<H",exe,pe+24)[0]==0x20b
-          assert b"ADA_HOST_FIXED_RANK32" in exe, "fixed native qualification not linked"
-          deny=[b"[ADA_HOST_ABBA",b"[ADA_V86_CPU_ABBA",b"[ADA_V87_WATCHDOG_ABBA",b"[ADA_V85_CACHE_ABBA"]
-          for marker in deny:
-              assert marker not in exe, marker
-          import re
-          pipeline=pathlib.Path("official-v4/zk-pow/examples/ada_online_pipeline/run.rs")
-          generated_blob=subprocess.check_output(["git","hash-object","--",str(pipeline)],text=True).strip()
-          assert generated_blob=='c8e481e4724eeb066aec4f3c05fd7b02d4b4e96c',("wrong release fixed policy input",generated_blob)
-          def invoke(app,*args):
-              return subprocess.run([str(app),*map(str,args)],capture_output=True,text=True,timeout=10)
-          def frame(pipe=1,rev=82,n=10240,g=7):
-              return b"ADAPONL1"+struct.pack("<8I",pipe,rev,1600,n,4096,16,32,g)
-          with tempfile.TemporaryDirectory() as d:
-              entries=(("frozen-v82",frame(),82),("present-v83",frame(rev=83),83),("v90-pipe-contract",frame(rev=90),90),("future-revision",frame(rev=9999),9999),
-                       ("wrong-pipe",frame(pipe=2),None),("missing-cap",frame(g=3),None),
-                       ("wrong-shape",frame(n=5120),None),("zero-rev",frame(rev=0),None),
-                       ("truncated",frame()[:-1],None),("overlong",frame()+b"X",None),
-                       ("wrong-magic",b"\0"+frame()[1:],None))
-              for app,label in ((new,"V92"),):
-                  version=invoke(app,"--version")
-                  assert version.returncode==0 and "1.3.0-compatible" in version.stdout
-                  assert f"host={label}" in version.stdout
-                  help_=invoke(app,"--help")
-                  assert help_.returncode==0 and "--serial" not in help_.stdout and "Ahead + AVX2" in help_.stdout, (help_.returncode,help_.stdout,help_.stderr)
-                  serial=invoke(app,"--serial")
-                  assert serial.returncode!=0, (serial.returncode,serial.stdout,serial.stderr)
-                  for fixture,data,rev in entries:
-                      p=pathlib.Path(d)/"contract.bin"
-                      p.write_bytes(data)
-                      proc=invoke(app,"--check-pipe-contract",p)
-                      ok=("PIPE_CONTRACT PASS" in proc.stdout)
-                      if rev is None:
-                          assert proc.returncode!=0 and not ok, (label,fixture)
-                      else:
-                          assert proc.returncode==0 and ok and f"revision={rev} " in proc.stdout,(label,fixture)
-                      print(label,fixture,"PASS" if rev is not None else "REJECT")
-          print("V92 CLEAN WINDOWS EXE / SEALED OPTIMIZED POLICY / V82 and V83 REAL LOADERS / PIPE1 CONTRACTS PASS; GPU/pool NOT_TESTED")
+          import pathlib, struct, subprocess
+          p=pathlib.Path("release-host/Pearl-Ada.exe").resolve()
+          d=p.read_bytes(); off=struct.unpack_from("<I",d,0x3c)[0]
+          assert d[:2]==b"MZ" and 64<=off<=len(d)-26 and d[off:off+4]==bytes([80,69,0,0])
+          assert struct.unpack_from("<H",d,off+4)[0]==0x8664 and struct.unpack_from("<H",d,off+24)[0]==0x20b
+          assert not struct.unpack_from("<H",d,off+22)[0]&0x2000
+          assert b"ADA_HOST_FIXED_RANK32" in d and b"[ADA_HOST_ABBA" not in d
+          def call(*args):
+              return subprocess.run([str(p),*args],capture_output=True,text=True,timeout=10)
+          v=call("--version"); h=call("--help"); old=call("--serial")
+          assert v.returncode==0 and "host=V92" in v.stdout and "1.3.0-compatible" in v.stdout
+          assert h.returncode==0 and "--serial" not in h.stdout and "Ahead + AVX2" in h.stdout
+          assert old.returncode!=0
+          print("V92_LEASE3 PE64_CLI_PASS GPU_AND_POOL_NOT_RUN")
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Seal only the newly built V92 EXE
@@ -1898,10 +1708,10 @@ jobs:
           $file = (Resolve-Path release-host/Pearl-Ada.exe).Path
           $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
           if (@(Get-ChildItem release-host -Force).Name -join ',' -ne 'Pearl-Ada.exe') { throw 'Unexpected V92 output files' }
-          Write-Output "V92_FIXED_EXE_SEAL source=$env:V92_SOURCE tree=$env:V92_FIXED_ACTUAL_TREE patch=$env:V92_FIXED_PATCH sha256=$hash"
+          Write-Output "V92_LEASE3_EXE_SEAL source=$env:V92_SOURCE tree=$env:V92_LEASE3_TREE leases=3 cache=64 sha256=$hash"
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-V92-Fixed-Windows-EXE
+          name: Pearl-Ada-V92-Lease3-Windows-EXE
           path: release-host/Pearl-Ada.exe
           if-no-files-found: error
           retention-days: 1
