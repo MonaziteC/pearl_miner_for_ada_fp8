@@ -1,13 +1,13 @@
-name: Ada R240 K2 Fold13 Windows DLL
+name: Ada R240 709 Windows DLL
 'on':
   push:
-    branches: [ada-r240-k2-fold13-dll-win1]
+    branches: [ada-r240-709-dll-win1]
     paths: ['.github/workflows/ada-v82-rtz-dll-win1.yml']
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: ada-r240-k2-fold13-dll-win1
+  group: ada-r240-709-dll-win1
   cancel-in-progress: false
 env:
   V83_PUBLIC_COMMIT: 'f79aabb6133ba2794b54e2a35002a9ffd68112fb'
@@ -32,7 +32,7 @@ jobs:
   payload:
     runs-on: windows-2022
     timeout-minutes: 55
-    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-r240-k2-fold13-dll-win1' && github.run_attempt == '1' }}
+    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-r240-709-dll-win1' && github.run_attempt == '1' }}
     defaults:
       run:
         shell: pwsh
@@ -51,8 +51,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $head = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Wrong clean workflow checkout' }
-          $jfs = git rev-parse 'HEAD^1'
-          if ($LASTEXITCODE -ne 0 -or $jfs -ne '448252f9f75e42126248ce11a9dcea0824d7b08e' -or (@(git diff --name-only $jfs $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml,ci/ada/r240-k2-fold13-gpu.patch.gz.b64') { throw 'Unexpected K2 workflow/payload scope' }
+          $r17=git rev-parse 'HEAD^1'
+          if ($LASTEXITCODE -ne 0 -or $r17 -ne '76752d43200a42011bddcec9f30bcead45b1defb' -or (@(git diff --name-only $r17 $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml,ci/ada/r240-709-gpu.patch.gz.b64') { throw 'Unexpected 709 CI scope' }
+          $jfs=git rev-parse "$r17^1"
+          if ($LASTEXITCODE -ne 0 -or $jfs -ne '448252f9f75e42126248ce11a9dcea0824d7b08e' -or (@(git diff --name-only $jfs $r17) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml,ci/ada/r240-k2-fold13-gpu.patch.gz.b64') { throw 'Unexpected K2 workflow/payload scope' }
           $firstRetry = git rev-parse "$jfs^1"
           if ($LASTEXITCODE -ne 0 -or $firstRetry -ne '7aa3857a44dd53d826677fd02dee66ae932a6b77' -or (@(git diff --name-only $firstRetry $jfs) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Wrong JFS function-scope portability provenance' }
           $firstBuild = git rev-parse "$firstRetry^1"
@@ -1083,6 +1085,27 @@ jobs:
             if ((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]) { throw "Wrong K2 CUDA source: $n" }
           }
           "R240_K2_GPU_TREE=$afterK2" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $next=@(git show "${env:GITHUB_SHA}:ci/ada/r240-709-gpu.patch.gz.b64")
+          if ($LASTEXITCODE -ne 0 -or !$next) { throw 'Missing frozen 709 CAD patch' }
+          $s=[IO.MemoryStream]::new([Convert]::FromBase64String(($next -join '')))
+          $g=[IO.Compression.GZipStream]::new($s,[IO.Compression.CompressionMode]::Decompress)
+          $patch=Join-Path $env:RUNNER_TEMP 'r240-709-gpu.patch'
+          $f=[IO.File]::Create($patch)
+          try {$g.CopyTo($f)} finally {$f.Dispose();$g.Dispose();$s.Dispose()}
+          if ((Get-FileHash $patch -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a6b27ef303a244605aaf407d1d228fb00969fca2a8d40223241a978eb798301a') { throw 'Wrong 709 CUDA bytes' }
+          git apply --check --index $patch
+          if ($LASTEXITCODE -ne 0) { throw '709 GPU preflight failed' }
+          git apply --index $patch
+          if ($LASTEXITCODE -ne 0) { throw '709 GPU overlay failed' }
+          $tree709=git write-tree
+          if ($LASTEXITCODE -ne 0 -or (@(git diff --name-only $afterK2 $tree709) -join ',') -ne 'kernels/ada_scan32_kernel.inc,kernels/ada_v38_release.cuh,kernels/ada_v79_pairs.cuh') { throw 'Wrong 709 GPU scope' }
+          $pins=@{
+            'kernels/ada_scan32_kernel.inc'='1a5bb412e2b49f774216b1e1cb4ff18f44480d68c2203afd0cf41ebbbf92692f'
+            'kernels/ada_v38_release.cuh'='280d272ab5077e6ba05dfd8a1e66188599d153d146577a74fbded5cc5f63c784'
+            'kernels/ada_v79_pairs.cuh'='fad865747e7623147780bbd67dc1c2ebc50ebd3166773c63ac074f94c34e8057'
+          }
+          foreach ($n in $pins.Keys) { if ((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$n]) { throw "Wrong CUDA source: $n" } }
+          "R240_709_GPU_TREE=$tree709" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $PSNativeCommandUseErrorActionPreference = $false
           $opt=@('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1')
           & nvcc @opt -c kernels/scan_driver38.cu -o build/v91/jfs-driver.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/jfs-driver-ptxas.txt
@@ -1172,10 +1195,10 @@ jobs:
           assert len(candidates)==1 and a==candidates[0].replace("ELi63EEv","ELi319EEv"),(a,candidates)
           raw0,reg0=base[candidates[0]];raw1,reg1=new[a]
           assert sha(raw0)=="ce460ddab8195f6362866f068b73c79a18d30f4ad4ed9acae8898e331f326bd0"
-          assert sha(raw1)=="511094b46608d46e77bb1fc53416b094ac8acec3f5b5e008e945a081a30c516b"
-          assert sha(raw1[50*16:813*16])=="43aacb378b5e572b911fd5543db0f872bda5288cc5ce6fd073096439a2a1b84c"
+          assert sha(raw1)=="3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d"
+          assert sha(raw1[72*16:781*16])=="00509f064078834fb29ded94a1164a1cdfcad544014125d3b0100d107df7c0be"
           st0,st1=stats(raw0),stats(raw1)
-          assert reg0==reg1==80 and st0=={"all_sites":3056,"k32_sites":1808,"branches":51,"local":0,"tensor":[20,8,28]} and st1=={"all_sites":1992,"k32_sites":763,"branches":17,"local":0,"tensor":[12,8,5]},(reg0,reg1,st0,st1)
+          assert reg0==reg1==80 and st0=={"all_sites":3056,"k32_sites":1808,"branches":51,"local":0,"tensor":[20,8,28]} and st1=={"all_sites":1960,"k32_sites":709,"branches":17,"local":0,"tensor":[12,8,5]},(reg0,reg1,st0,st1)
           log=P("build/audit/rtz-fallback-ptxas.txt").read_text(encoding="utf-8-sig",errors="strict")
           match=re.search(r"Function properties for .*ELi319EEv[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used 80 registers[^\r\n]*24960 bytes smem",log)
           assert match,"No exact 80-reg/24960-byte/zero-spill Windows ptxas evidence"
@@ -1194,7 +1217,7 @@ jobs:
           $file=(Resolve-Path 'build/v91/dist/A3-RTZ/fp8-payload.dll').Path
           $bytes=[IO.File]::ReadAllBytes($file)
           $strings=[Text.Encoding]::ASCII.GetString($bytes)
-          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-763-FOLD13 v82_native=511094b46608d46e77bb1fc53416b094ac8acec3f5b5e008e945a081a30c516b','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
+          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-709-FOLD13 v82_native=3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
             if (!$strings.Contains($tag)) { throw "Missing RTZ route marker $tag" }
           }
           foreach ($tag in @('[ADA_V75_ABBA]','[ADA_V82_ABBA]','[ADA_V83_Q_WINDOW]','[ADA_SAMPLE_ABBA_BEGIN]','[ADA_V97_POPC_','split_upload=1')) {
@@ -1217,16 +1240,16 @@ jobs:
           $hash=(Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
           $record=Get-Content -Raw build/audit/rtz-final.json | ConvertFrom-Json
           if ($hash -ne $record.dll_sha256 -or (@(Get-ChildItem build/v91/dist/A3-RTZ -Force).Name -join ',') -ne 'fp8-payload.dll') { throw 'DLL changed after final inspection or unexpected file in release directory' }
-          Write-Output "R240_K2_FOLD13_DLL_SEAL tree=$env:R240_K2_GPU_TREE rtz_tree=$env:V82_RTZ_TREE sha256=$hash loader=PASS real_gpu=NOT_RUN"
+          Write-Output "R240_709_DLL_SEAL tree=$env:R240_709_GPU_TREE rtz_tree=$env:V82_RTZ_TREE sha256=$hash loader=PASS real_gpu=NOT_RUN"
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-R240-K2-Fold13-Windows-DLL
+          name: Pearl-Ada-R240-709-Windows-DLL
           path: frozen/build/v91/dist/A3-RTZ/fp8-payload.dll
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-R240-K2-Fold13-Windows-Assembly-Audit
+          name: Pearl-Ada-R240-709-Windows-Assembly-Audit
           path: |
             frozen/build/audit/rtz-final.json
             frozen/build/audit/rtz-fallback-ptxas.txt
