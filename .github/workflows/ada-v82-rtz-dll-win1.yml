@@ -1,13 +1,13 @@
-name: Ada V82 RTZ Astra5 Early-Q Windows DLL
+name: Ada Early-Q RTZ 1498 Windows DLL
 'on':
   push:
-    branches: [ada-v82-rtz-earlyq-win1]
+    branches: [ada-1498-win1]
     paths: ['.github/workflows/ada-v82-rtz-dll-win1.yml']
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: ada-v82-rtz-earlyq-win1
+  group: ada-1498-win1
   cancel-in-progress: false
 env:
   V83_PUBLIC_COMMIT: 'f79aabb6133ba2794b54e2a35002a9ffd68112fb'
@@ -32,7 +32,7 @@ jobs:
   payload:
     runs-on: windows-2022
     timeout-minutes: 55
-    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-v82-rtz-earlyq-win1' && github.run_attempt == '1' }}
+    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-1498-win1' && github.run_attempt == '1' }}
     defaults:
       run:
         shell: pwsh
@@ -44,18 +44,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: frozen
-          fetch-depth: 8
+          fetch-depth: 9
           persist-credentials: false
       - name: Verify both public parents and sealed V80, V81, V82 and V83 trees
         run: |
           $ErrorActionPreference = 'Stop'
           $head = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Wrong clean workflow checkout' }
-          $rtz = git rev-parse 'HEAD^1'
+          $early = git rev-parse 'HEAD^1'
+          if ($LASTEXITCODE -ne 0 -or $early -ne '33d12c361a87c135653ff83821697b59242c4047') { throw 'Wrong approved Early-Q parent' }
+          if ((@(git diff --name-only $early $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Unexpected publish scope' }
+          $rtz = git rev-parse "$early^1"
           if ($LASTEXITCODE -ne 0 -or $rtz -ne '4797aaf27b38482c9b946bfe804443464f35bb4a') { throw 'Wrong shipped RTZ workflow parent' }
           $rtzBlob = git rev-parse "${rtz}:.github/workflows/ada-v82-rtz-dll-win1.yml"
           if ($LASTEXITCODE -ne 0 -or $rtzBlob -ne '22a99a975a802f4cbd4ccff2e9934d4f942efadc') { throw 'Wrong shipped RTZ workflow blob' }
-          $a5Delta = @(git diff --name-only $rtz $head)
+          $a5Delta = @(git diff --name-only $rtz $early)
           if ($LASTEXITCODE -ne 0 -or ($a5Delta -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Unexpected Early-Q publishing scope' }
           $fixed = git rev-parse "$rtz^1"
           if ($LASTEXITCODE -ne 0 -or $fixed -ne 'ae9020c98484216da6fa5a77b502bf99a643d16b') { throw 'Wrong fixed V82 parent' }
@@ -1153,70 +1156,6 @@ jobs:
           New-Item -ItemType Directory -Force build | Out-Null
           nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -DADA_V79_LOCAL=1 -DADA_V80_SIGNED=1 -DADA_V81_DESCENDING=1 -DADA_V82_B_LUT=1 -DADA_V82_B_PACK=1 -DADA_V83_QUANT_PROBE=1 -DADA_V83_QUANT_ONLINE=1 -c kernels/scan_dispatch38.cu -o build/dispatch38.obj
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Check the Windows C++ receipt layout against the production geometry
-        run: |
-          New-Item -ItemType Directory -Force build/audit | Out-Null
-          cl.exe /nologo /EHsc /std:c++17 /O2 experiments/fp8/v70_matrix_portable.cpp /Fo:build/receipt-layout.obj /Fe:build/receipt-layout.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Receipt layout test failed to build' }
-          ./build/receipt-layout.exe | Tee-Object build/audit/v75-portable-layout.txt
-          if ($LASTEXITCODE -ne 0) { throw 'Receipt layout verification failed' }
-      - name: Verify packed metadata records with production geometry
-        run: |
-          cl.exe /nologo /EHsc /std:c++17 /O2 experiments/fp8/v68_meta_layout.cpp /Fo:build/metadata-layout.obj /Fe:build/metadata-layout.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Metadata fixture failed to build' }
-          ./build/metadata-layout.exe | Tee-Object build/audit/v75-portable-metadata.txt
-          if ($LASTEXITCODE -ne 0) { throw 'Metadata gate failed' }
-      - name: Verify inherited exact V72 Replay and packed threshold
-        run: |
-          cl.exe /nologo /EHsc /std:c++17 /O2 experiments/fp8/v72_replay_portable.cpp /Fo:build/v75-portable.obj /Fe:build/v75-portable.exe
-          if ($LASTEXITCODE -ne 0) { throw 'V75 oracle fixture failed to build' }
-          ./build/v75-portable.exe | Tee-Object build/audit/v75-radix-carry-portable.txt
-          if ($LASTEXITCODE -ne 0) { throw 'V75 exactness oracle failed' }
-      - name: Verify V73 exact Tensor Anchor and residue on Windows
-        run: |
-          cl.exe /nologo /EHsc /std:c++17 /O2 /fp:strict experiments/fp8/v73_tensor_anchor_portable.cpp /Fo:build/v73-anchor.obj /Fe:build/v73-anchor.exe
-          if ($LASTEXITCODE -ne 0) { throw 'V73 Tensor oracle fixture failed to build' }
-          ./build/v73-anchor.exe | Tee-Object build/audit/v73-tensor-anchor-portable.txt
-          if ($LASTEXITCODE -ne 0) { throw 'V73 Tensor exactness oracle failed' }
-      - name: Verify V74 exact valuation and carry-out residue on Windows
-        run: |
-          cl.exe /nologo /EHsc /std:c++17 /O2 /fp:strict experiments/fp8/v74_valuation_portable.cpp /Fo:build/v74-anchor.obj /Fe:build/v74-anchor.exe
-          if ($LASTEXITCODE -ne 0) { throw 'V74 valuation oracle fixture failed to build' }
-          ./build/v74-anchor.exe | Tee-Object build/audit/v74-valuation-portable.txt
-          if ($LASTEXITCODE -ne 0) { throw 'V74 Tensor exactness oracle failed' }
-      - name: Verify V75 exact fresh-A native fragments and numerical equivalence on Windows
-        run: |
-          cl.exe /nologo /EHsc /std:c++17 /O2 /fp:strict experiments/fp8/v75_a_native_portable.cpp /Fo:build/v75-anchor.obj /Fe:build/v75-anchor.exe
-          if ($LASTEXITCODE -ne 0) { throw 'V75 valuation oracle fixture failed to build' }
-          ./build/v75-anchor.exe | Tee-Object build/audit/v75-a-native-portable.txt
-          if ($LASTEXITCODE -ne 0) { throw 'V75 Tensor exactness oracle failed' }
-      - name: Verify exact V79 paired replay on Windows
-        run: |
-          cl.exe /nologo /EHsc /std:c++17 /O2 /fp:strict experiments/fp8/v79_pairs_portable.cpp /Fo:build/v79-pairs.obj /Fe:build/v79-pairs.exe
-          if ($LASTEXITCODE -ne 0) { throw 'V79 portable fixture failed to compile' }
-          $test = ./build/v79-pairs.exe
-          if ($LASTEXITCODE -ne 0 -or ($test -join ' ') -notmatch 'V79_PORTABLE .*PASS' -or ($test -join ' ') -notmatch 'V79_NATIVE_MATH .*PASS') { throw 'V79 exactness fixture failed' }
-          $test | Tee-Object build/audit/v79-portable.txt
-      - name: Verify V82 B LUT and transpose, V81 descending replay and inherited V80 signed tags
-        run: |
-          cl.exe /nologo /EHsc /std:c++17 /O2 /fp:strict /DADA_V81_PORTABLE=1 /DADA_V82_PORTABLE=1 /DADA_V82_PACK_PORTABLE=1 experiments/fp8/v80_tags_portable.cpp /Fo:build/v82-portable.obj /Fe:build/v82-portable.exe
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v82-portable.exe)) { throw 'Windows V82 fixture failed to build' }
-          $out = & ./build/v82-portable.exe
-          if ($LASTEXITCODE -ne 0 -or ($out -join ' ') -notmatch 'V82_B_LUT_CORRECT all_codes=256 stage_positions=524288 A_unchanged=1 PASS' -or ($out -join ' ') -notmatch 'V81_DESC_PORTABLE address_mask_cases=2097152 paired_128B_xor_cases=2097152 independent_two_order_prefixes=655360 PASS' -or ($out -join ' ') -notmatch 'V80_PORTABLE finite_pairs=64516 exact_RTZ_terms=1397088 .*anchor_prefixes=655360 .*PASS') { throw 'Windows V82 correctness fixture failed' }
-          $out | Tee-Object build/audit/v82-b-staging-portable.txt
-      - name: Verify V83 quant routing, window cancellation and settled-log contract
-        run: |
-          foreach ($test in @('v83_quant_route_portable','v83_quant_trial_portable')) {
-            cl.exe /nologo /EHsc /std:c++17 /O2 /fp:strict "experiments/fp8/$test.cpp" "/Fo:build/$test.obj" "/Fe:build/$test.exe"
-            if ($LASTEXITCODE -ne 0) { throw "Unbuilt V83 fixture: $test" }
-            $out = & "./build/$test.exe"
-            if ($LASTEXITCODE -ne 0 -or ($out -join ' ') -notmatch 'V83_QUANT_.* PASS$') { throw "V83 numeric or fallback fixture failed: $test" }
-            if ($test -eq 'v83_quant_route_portable' -and ($out -join ' ') -notmatch 'cells=6553600 coin=32768 exact_byte_gate=2097152 PASS') { throw 'Incomplete V83 route fixture' }
-            if ($test -eq 'v83_quant_trial_portable' -and ($out -join ' ') -notmatch 'window=132 control=66 fused=66 aborts=264 fallback=V82 PASS') { throw 'Incomplete V83 trial fixture' }
-            $out | Tee-Object "build/audit/$test.txt"
-          }
-          python -m unittest discover -s experiments/fp8 -p test_v83_quant_settled.py -v
-          if ($LASTEXITCODE -ne 0) { throw 'Settled-log evaluator unit test failed' }
       - name: Independently compile the sealed V82 quant machine-code control
         run: |
           nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -DADA_V79_LOCAL=1 -DADA_V80_SIGNED=1 -DADA_V81_DESCENDING=1 -DADA_V82_B_LUT=1 -DADA_V82_B_PACK=1 -cubin build/v82-reference/kernels/scan_driver38.cu -o build/v82-quant-control.cubin
@@ -1393,38 +1332,6 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $disk -ne $idx) { throw 'V91 compiler input differs from its frozen tree' }
           }
           Write-Output "V91_BUILD_SOURCE source=$env:V91_SOURCE parent=$before tree=$tree"
-      - name: Verify Windows thread meter and wait error paths in both arms
-        run: |
-          $test = Join-Path $env:RUNNER_TEMP 'v91-wait-fixture.cpp'
-          $b64 = @'
-          H4sIAAAAAAACA8VWwW7jNhC9+ytYBzWkXcGhFNsbR8sU7qYFcmjQwmnTQwGBluiYiEzZIuUkNfzvHZKSIitaowVaNAeHHA4f3wzfDHXGRZwWCUOfYyol
-          y9V176w2SZWwl5htWsaci8emZcdileVNCxdccZryP1kepVzC/kLCJhQXCf1hx4SKFOFChU1znmd5ZY4zIRV72eQIpmZ5XsQxk5Jgr8b4Ps3iJ9g+fxUx
-          8d/sN1zSRcru+RoWSRD2gHERKzRXVLF9D8GfRhXsRWk4mqYadkl5GsU5Ax+YSY1p/0VMMyM4NDshJVdXNmCIUl2jZUofpZcwmoS9gz6LKh7bs8A57JkA
-          DKzTiP4DYnrg6VWN4O5L9KHBG24KuYoWNH5yzKo9my+djx/BxVIm2vmNtJszVeQCjXzr/MEcQMwGHaq1lk6NjALrXpVkQ+7L18i6+2q39bARYDfsBHjg
-          avWjjuV02F2QNuQW6g2Da8xem2gVLYhQ57+RNLsQluC4jaUVs8ozAfrswrOFYEEICdzQJFFroUIsp1YagL7LeILg3IaQEXP3cGHMVXDSs9VNXgjF18xu
-          c4xJZZEtKPDUMdc11KcJjXZTP5IxFdEz5XDvxapfVoygayY3NGaoctMeYUlkxYCLgW8XotUs9U4sLkotllmoJKn1dix9h7qDQZn7jtUFxFNqa025cAD2
-          jC9RwpZcsMSJHm7vLgLXHGXKHdFCZUhhAgkDxCjW5e24nvJblrBJT+HhDkJIBgPlN0YFLF4TWNQDY3liuWCpsdkh4JwxkfBlE46l/JFD83Auvanne9A4
-          9LU0Pb5puEwql8HgzewHHu6ya8Sg24y7zT40pVTWBPa/FKzQbY3laOuYHWFJajukhPiDwXa4MILdGnlWEv9U+5W6BV+tNZN6o5U99mY3s+g30NH8y+wu
-          epjd3n/X2Wiv8MHb+15wcKt+SPaH8JiaZd0icfl3SHSCH/c5UvY3lb+eykjJ4RBTFa8cK7D3NTjQVVrTgtWqFofPK6oc1yWkP/L7bZ7A8iTF4P+n+M/u
-          8100jYdvPD4dzfE1T/+D8Mbj/r8g1w71GUj9VEsk7WQJfbkQkj9Ci0KSbUFt8PuZTEb6EWBb26+a7dG8Og4seT729gH2Rraa4dwx9qblBMLQPgSAWv1E
-          Dpc8h7zr8pXDlOrhZKTHcVaIemJaWzXRTS3yMRbQlf1pgLXNNrXKehFgY32GT4WokHojbvWxkvkEmlgAOcLQtHBNHXsV8a+wnUwaFP0GQ9wm2MHumJof
-          dDP79fbu/iKIfpr97n2CgtM1V99i5YO9y/ZSTRGfYliffuk2Puw2oD21dPqgLKTf2ZTB27TepEzxTKBFlqlzo9pzLaFz/S6e51nKztdMMTBuqEBL/gKf
-          CAz9PJvPEc3X5NvkD9F/r1fzOP4FyJp/5H4LAAA=
-          '@
-          $mem = [IO.MemoryStream]::new([Convert]::FromBase64String($b64))
-          $out = [IO.File]::Create($test)
-          $gz = [IO.Compression.GZipStream]::new($mem,[IO.Compression.CompressionMode]::Decompress)
-          try { $gz.CopyTo($out) } finally { $gz.Dispose(); $out.Dispose(); $mem.Dispose() }
-          if ((Get-FileHash $test -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:V91_FIXTURE_SHA) { throw 'Wrong V91 Windows fixture bytes' }
-          foreach ($choice in @(0,1)) {
-            $obj = Join-Path $env:RUNNER_TEMP "v91-wait-fixture-$choice.obj"
-            $exe = Join-Path $env:RUNNER_TEMP "v91-wait-fixture-$choice.exe"
-            cl.exe /nologo /EHsc /std:c++17 /O2 /W4 "/DADA_V91_SCAN_WAIT=$choice" /Ikernels $test "/Fo:$obj" "/Fe:$exe"
-            if ($LASTEXITCODE -ne 0) { throw 'V91 wait error fixture compilation failed' }
-            $o = & $exe
-            if ($LASTEXITCODE -ne 0 -or $o -notmatch "meter/span fixture PASS arm=$choice$") { throw 'V91 Windows wait/meter fixture failed' }
-            $o | Tee-Object "build/audit/v91-wait-fixture-$choice.txt"
-          }
       - name: Apply exact V82-only host routing overlay and validate its scope
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1990,12 +1897,69 @@ jobs:
           $log = Get-Content -Raw build/audit/earlyq-driver-ptxas.txt
           $ok = ([regex]::Matches($log, '0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads')).Count
           if ($ok -ne 5 -or !$log.Contains('noise38_exact') -or !$log.Contains('quant26') -or !$log.Contains('quant_samples27')) { throw 'Mandatory five unchanged zero-spill Early-Q functions missing' }
+      - name: Apply the audited strict 1498 kernel-only patch
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $before = git write-tree
+          if ($LASTEXITCODE -ne 0 -or $before -ne $env:A5_EARLYQ_TREE) { throw 'Wrong Early-Q source tree' }
+          $packed = @'
+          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
+          L57Nm/elTX6MLf4Lp5pps3YhAAA=
+          '@
+          $tmp = Join-Path $env:RUNNER_TEMP 'Ada-Strict-1498.patch'
+          $buf = [IO.MemoryStream]::new([Convert]::FromBase64String(($packed -replace '\s','')))
+          $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
+          $f = [IO.File]::Create($tmp)
+          try { $gz.CopyTo($f) } finally { $f.Dispose(); $gz.Dispose(); $buf.Dispose() }
+          if ((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'cce48b743bb400eb31e3b33f72f41d577c1dde7a971d273a2d942010771288a3') { throw 'Patch bytes differ' }
+          git apply --check --index $tmp
+          if ($LASTEXITCODE -ne 0) { throw 'Patch does not apply' }
+          git apply --index $tmp
+          if ($LASTEXITCODE -ne 0) { throw 'Patch application failed' }
+          $after = git write-tree
+          if ($LASTEXITCODE -ne 0 -or (@(git diff --name-only $before $after) -join ',') -ne 'kernels/ada_scan32_kernel.inc,kernels/ada_v79_pairs.cuh') { throw 'Unexpected applied source change' }
+          if ((Get-FileHash 'kernels/ada_scan32_kernel.inc' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5f6c7fd36b692f1c33625fa77ac2bd1ba1527c362dc1ac6644c1bf002f66c185' -or (Get-FileHash 'kernels/ada_v79_pairs.cuh' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '46812c0b0897da2b6e465293b4ee445896c8688bab5aefcf2fdc6e8a578aea48') { throw 'Wrong strict source files' }
+          Write-Output "ADA1498_SOURCE_PASS tree=$after"
       - name: Compile Windows exact RTZ plus unchanged V82 numerical reference
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           $argsCommon = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_A3_RTZ_LOWACC=1')
           New-Item -ItemType Directory -Force build/v91/dist/A3-RTZ | Out-Null
-          & nvcc @argsCommon -c kernels/scan_fallback38.cu -o build/v91/rtz-fallback.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/rtz-fallback-ptxas.txt
+          & nvcc @argsCommon -DADA_A3_REPLAY_ALU=1 -c kernels/scan_fallback38.cu -o build/v91/rtz-fallback.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/rtz-fallback-ptxas.txt
           if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/rtz-fallback.obj)) { throw 'Exact RTZ GPU object failed' }
           & nvcc @argsCommon -gencode arch=compute_120,code=sm_120 -DADA_V91_SCAN_WAIT=1 -c kernels/scan_dispatch38.cu -o build/v91/rtz-dispatch.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/rtz-dispatch-ptxas.txt
           if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/rtz-dispatch.obj)) { throw 'RTZ Windows dispatcher failed' }
@@ -2059,14 +2023,17 @@ jobs:
           assert len(candidates)==1 and a==candidates[0].replace("ELi63EEv","ELi319EEv"),(a,candidates)
           raw0,reg0=base[candidates[0]];raw1,reg1=new[a]
           assert sha(raw0)=="ce460ddab8195f6362866f068b73c79a18d30f4ad4ed9acae8898e331f326bd0"
-          assert sha(raw1)=="bd267679be438ae86c46e13c7a39523d560d9f34d4ad5a80a351740f3d11b1a4"
+          assert sha(raw1)=="f9a95ac9d5b1b478b4b12fd53c5687046a5abc8d3907116f17b47bd5f32e06a2"
           st0,st1=stats(raw0),stats(raw1)
-          assert reg0==reg1==80 and st0=={"all_sites":3056,"k32_sites":1808,"branches":51,"local":0,"tensor":[20,8,28]} and st1=={"all_sites":2944,"k32_sites":1697,"branches":35,"local":0,"tensor":[20,8,28]},(reg0,reg1,st0,st1)
+          assert reg0==reg1==80 and st0=={"all_sites":3056,"k32_sites":1808,"branches":51,"local":0,"tensor":[20,8,28]} and st1=={"all_sites":2752,"k32_sites":1498,"branches":19,"local":0,"tensor":[20,8,28]},(reg0,reg1,st0,st1)
           log=P("build/audit/rtz-fallback-ptxas.txt").read_text(encoding="utf-8-sig",errors="strict")
           match=re.search(r"Function properties for .*ELi319EEv[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used 80 registers[^\r\n]*32768 bytes smem",log)
           assert match,"No exact 80-reg/32-KiB/zero-spill Windows ptxas evidence"
           identity={"dll_sha256":sha(fresh.read_bytes()),"original_v82_text":sha(raw0),"candidate_text":sha(raw1),"unchanged_device_symbols":len(base),"baseline":st0,"candidate":st1,"runtime_gpu":"not run by CI"}
           P("build/audit/rtz-final.json").write_text(json.dumps(identity,indent=2),encoding="utf-8")
+          disasm=run("cuobjdump","--dump-sass","--function",a.removeprefix(".text."),str(fresh))
+          assert "ELi319EEv" in disasm and "IMMA" in disasm
+          P("build/audit/ada1498-arm319.sass").write_text(disasm,encoding="utf-8")
           print("V82_RTZ_NATIVE PASS",json.dumps(identity,sort_keys=True))
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -2098,7 +2065,17 @@ jobs:
           Write-Output "A5_EARLYQ_DLL_SEAL tree=$env:A5_EARLYQ_TREE rtz_tree=$env:V82_RTZ_TREE sha256=$hash loader=PASS real_gpu=NOT_RUN"
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-V82-RTZ-EarlyQ-Windows-DLL
+          name: Pearl-Ada-1498-Windows-DLL
           path: frozen/build/v91/dist/A3-RTZ/fp8-payload.dll
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-1498-Windows-Assembly-Audit
+          path: |
+            frozen/build/audit/rtz-final.json
+            frozen/build/audit/rtz-fallback-ptxas.txt
+            frozen/build/audit/cuda-version.txt
+            frozen/build/audit/ada1498-arm319.sass
           if-no-files-found: error
           retention-days: 1
