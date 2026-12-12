@@ -1,13 +1,13 @@
-name: Ada FusedZ0 1139 Windows DLL
+name: Ada FusedZ0 1062 Windows DLL
 'on':
   push:
-    branches: [ada-fusedz0-win1]
+    branches: [ada-fusedz0-1062-win1]
     paths: ['.github/workflows/ada-v82-rtz-dll-win1.yml']
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: ada-fusedz0-win1
+  group: ada-fusedz0-1062-win1
   cancel-in-progress: false
 env:
   V83_PUBLIC_COMMIT: 'f79aabb6133ba2794b54e2a35002a9ffd68112fb'
@@ -32,7 +32,7 @@ jobs:
   payload:
     runs-on: windows-2022
     timeout-minutes: 55
-    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-fusedz0-win1' && github.run_attempt == '1' }}
+    if: ${{ github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ada-fusedz0-1062-win1' && github.run_attempt == '1' }}
     defaults:
       run:
         shell: pwsh
@@ -44,16 +44,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: frozen
-          fetch-depth: 10
+          fetch-depth: 11
           persist-credentials: false
       - name: Verify both public parents and sealed V80, V81, V82 and V83 trees
         run: |
           $ErrorActionPreference = 'Stop'
           $head = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Wrong clean workflow checkout' }
-          $strict = git rev-parse 'HEAD^1'
+          $tri = git rev-parse 'HEAD^1'
+          if ($LASTEXITCODE -ne 0 -or $tri -ne 'f9ab16ce8ee6bb4e8b130b48f5b214ec6ff6b526') { throw 'Wrong FusedZ0 1139 parent' }
+          if ((@(git diff --name-only $tri $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Unexpected 1062 scope' }
+          $strict = git rev-parse "$tri^1"
           if ($LASTEXITCODE -ne 0 -or $strict -ne '3327d34bdf564bf2a842f508bd2198230b39bbbd') { throw 'Wrong strict 1498 build parent' }
-          if ((@(git diff --name-only $strict $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Unexpected FusedZ0 publishing scope' }
+          if ((@(git diff --name-only $strict $tri) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Unexpected FusedZ0 publishing scope' }
           $early = git rev-parse "$strict^1"
           if ($LASTEXITCODE -ne 0 -or $early -ne '33d12c361a87c135653ff83821697b59242c4047') { throw 'Wrong approved Early-Q parent' }
           if ((@(git diff --name-only $early $strict) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Unexpected publish scope' }
@@ -2006,6 +2009,62 @@ jobs:
             if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hashes[$path]) { throw "Wrong FusedZ0 source: $path" }
           }
           Write-Output "ADAFUSEDZ0_SOURCE_PASS tree=$after"
+      - name: Apply the reviewed exact 1062 scaled carry patch
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $before = git write-tree
+          if ($LASTEXITCODE -ne 0) { throw 'No sealed 1139 parent tree' }
+          $packed = @'
+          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
+          xCCm+cUgDHJ7F0r0AyiRRomWKP8Bv4dwXAMSAAA=
+          '@
+          $tmp = Join-Path $env:RUNNER_TEMP 'Ada-Tri-1062.patch'
+          $buf = [IO.MemoryStream]::new([Convert]::FromBase64String(($packed -replace '\s','')))
+          $gz = [IO.Compression.GZipStream]::new($buf,[IO.Compression.CompressionMode]::Decompress)
+          $f = [IO.File]::Create($tmp)
+          try { $gz.CopyTo($f) } finally { $f.Dispose(); $gz.Dispose(); $buf.Dispose() }
+          if ((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '4321e8347e6f00cbcc230b2d7751168f7f3eeaa3f58c9c60e5c0d62736e307a8') { throw 'FusedZ0 patch bytes differ' }
+          git apply --check --index $tmp
+          if ($LASTEXITCODE -ne 0) { throw 'FusedZ0 patch does not apply to reviewed 1139' }
+          git apply --index $tmp
+          if ($LASTEXITCODE -ne 0) { throw 'FusedZ0 patch application failed' }
+          $after = git write-tree
+          if ($LASTEXITCODE -ne 0 -or (@(git diff --name-only $before $after) -join ',') -ne 'kernels/ada_scan32_kernel.inc,kernels/ada_v38_release.cuh,kernels/ada_v79_pairs.cuh') { throw 'Unexpected FusedZ0 source tree scope' }
+          $hashes = @{
+            'kernels/ada_scan32_kernel.inc'='9f405d7e4266f5d6e217ccfb2fe2b3d5449f8fda9022893ab5de13c333b5fa33'
+            'kernels/ada_v38_release.cuh'='29c064ad869023cc7115e68c0f4c1420828105b56f788ea69aaea488c7ad922a'
+            'kernels/ada_v79_pairs.cuh'='7e76648cadd14a66cbb6f9f5b91b8ba5ce3236f7724d2402b2b16f04e72eb56b'
+            'kernels/scan_fallback38.cu'='0e79b2ea56d421ab98768b91bf0e24564b948251d0f3de04279ce7cbc8cd8374'
+          }
+          foreach ($path in $hashes.Keys) {
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hashes[$path]) { throw "Wrong FusedZ0 source: $path" }
+          }
+          Write-Output "ADA1062_SOURCE_PASS tree=$after"
       - name: Compile Windows exact RTZ plus unchanged V82 numerical reference
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
@@ -2083,9 +2142,9 @@ jobs:
           assert len(candidates)==1 and a==candidates[0].replace("ELi63EEv","ELi319EEv"),(a,candidates)
           raw0,reg0=base[candidates[0]];raw1,reg1=new[a]
           assert sha(raw0)=="ce460ddab8195f6362866f068b73c79a18d30f4ad4ed9acae8898e331f326bd0"
-          assert sha(raw1)=="3cba17ad724147bd6cf4a6255c31d9fef61104f57f5aba75846b291ba4c641b5"
+          assert sha(raw1)=="4ce1e65fe333b67866258a7956e5266693c02108b3a8c57b54b9d3b076039eef"
           st0,st1=stats(raw0),stats(raw1)
-          assert reg0==reg1==80 and st0=={"all_sites":3056,"k32_sites":1808,"branches":51,"local":0,"tensor":[20,8,28]} and st1=={"all_sites":2368,"k32_sites":1139,"branches":17,"local":0,"tensor":[12,8,20]},(reg0,reg1,st0,st1)
+          assert reg0==reg1==80 and st0=={"all_sites":3056,"k32_sites":1808,"branches":51,"local":0,"tensor":[20,8,28]} and st1=={"all_sites":2304,"k32_sites":1062,"branches":17,"local":0,"tensor":[12,8,20]},(reg0,reg1,st0,st1)
           log=P("build/audit/rtz-fallback-ptxas.txt").read_text(encoding="utf-8-sig",errors="strict")
           match=re.search(r"Function properties for .*ELi319EEv[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used 80 registers[^\r\n]*23040 bytes smem",log)
           assert match,"No exact 80-reg/23040-byte/zero-spill Windows ptxas evidence"
@@ -2095,7 +2154,7 @@ jobs:
           P("build/audit/rtz-final.json").write_text(json.dumps(identity,indent=2),encoding="utf-8")
           disasm=run("cuobjdump","--dump-sass","--function",a.removeprefix(".text."),str(fresh))
           assert "ELi319EEv" in disasm and "IMMA" in disasm
-          P("build/audit/ada1139-arm319.sass").write_text(disasm,encoding="utf-8")
+          P("build/audit/ada1062-arm319.sass").write_text(disasm,encoding="utf-8")
           print("V82_RTZ_NATIVE PASS",json.dumps(identity,sort_keys=True))
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -2104,7 +2163,7 @@ jobs:
           $file=(Resolve-Path 'build/v91/dist/A3-RTZ/fp8-payload.dll').Path
           $bytes=[IO.File]::ReadAllBytes($file)
           $strings=[Text.Encoding]::ASCII.GetString($bytes)
-          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-Z0-1139 v82_native=3cba17ad724147bd6cf4a6255c31d9fef61104f57f5aba75846b291ba4c641b5','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
+          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-Z0-1062 v82_native=4ce1e65fe333b67866258a7956e5266693c02108b3a8c57b54b9d3b076039eef','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
             if (!$strings.Contains($tag)) { throw "Missing RTZ route marker $tag" }
           }
           foreach ($tag in @('[ADA_V75_ABBA]','[ADA_V82_ABBA]','[ADA_V83_Q_WINDOW]','[ADA_SAMPLE_ABBA_BEGIN]','[ADA_V97_POPC_')) {
@@ -2130,17 +2189,17 @@ jobs:
           Write-Output "A5_EARLYQ_DLL_SEAL tree=$env:A5_EARLYQ_TREE rtz_tree=$env:V82_RTZ_TREE sha256=$hash loader=PASS real_gpu=NOT_RUN"
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-FusedZ0-1139-Windows-DLL
+          name: Pearl-Ada-FusedZ0-1062-Windows-DLL
           path: frozen/build/v91/dist/A3-RTZ/fp8-payload.dll
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-FusedZ0-1139-Windows-Assembly-Audit
+          name: Pearl-Ada-FusedZ0-1062-Windows-Assembly-Audit
           path: |
             frozen/build/audit/rtz-final.json
             frozen/build/audit/rtz-fallback-ptxas.txt
             frozen/build/audit/cuda-version.txt
-            frozen/build/audit/ada1139-arm319.sass
+            frozen/build/audit/ada1062-arm319.sass
           if-no-files-found: error
           retention-days: 1
