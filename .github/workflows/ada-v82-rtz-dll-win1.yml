@@ -51,7 +51,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $head = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Wrong clean workflow checkout' }
-          $overlay = git rev-parse 'HEAD^1'
+          $firstBuild = git rev-parse 'HEAD^1'
+          if ($LASTEXITCODE -ne 0 -or $firstBuild -ne '45769b28e7016a0f15b65599bb9126687b94cb63' -or (@(git diff --name-only $firstBuild $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Wrong JFS portability retry provenance' }
+          $overlay = git rev-parse "$firstBuild^1"
           if ($LASTEXITCODE -ne 0 -or $overlay -ne '89af2aac5218dccc858d0adc7f5974089fd2157d') { throw 'Wrong reviewed JFS patch commit' }
           if ((@(git diff --name-only $overlay $head) -join ',') -ne '.github/workflows/ada-v82-rtz-dll-win1.yml') { throw 'Unexpected JFS workflow scope' }
           $prevC08 = git rev-parse "$overlay^1"
@@ -1037,7 +1039,22 @@ jobs:
           foreach ($path in $pins.Keys) {
             if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$path]) { throw "Wrong JFS source: $path" }
           }
-          "R240_JFS_GPU_TREE=$after" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          # MSVC rejects the captured maxm in this lambda's static_assert.
+          # Keep the same assertion, just put it in the enclosing scope.
+          $name='kernels/scan_driver38.cu'
+          $file=(Resolve-Path $name).Path
+          $src=[IO.File]::ReadAllText($file)
+          $lf=[char]10
+          $statement='                static_assert(next_rank::stride*3<=maxm*32*5);'+$lf
+          $anchor='        auto produce_noise=[&](){'+$lf
+          if ([regex]::Matches($src,[regex]::Escape($statement)).Count -ne 1 -or [regex]::Matches($src,[regex]::Escape($anchor)).Count -ne 1) { throw 'MSVC assertion scope preimage mismatch' }
+          [IO.File]::WriteAllText($file,$src.Replace($statement,'').Replace($anchor,('        static_assert(next_rank::stride*3<=maxm*32*5);'+$lf+$anchor)),[Text.UTF8Encoding]::new($false))
+          if ((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '946b5e160da1eb7cc409776efa8bcc99c5fe63b1327c472d27ebff20994c49a2') { throw 'Wrong MSVC assertion-only source' }
+          git add -- $name
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to stage MSVC-only source' }
+          $winTree=git write-tree
+          if ($LASTEXITCODE -ne 0 -or (@(git diff --name-only $after $winTree) -join ',') -ne $name) { throw 'More than assertion moved in portability retry' }
+          "R240_JFS_GPU_TREE=$winTree" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $PSNativeCommandUseErrorActionPreference = $false
           $opt=@('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1')
           & nvcc @opt -c kernels/scan_driver38.cu -o build/v91/jfs-driver.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/jfs-driver-ptxas.txt
